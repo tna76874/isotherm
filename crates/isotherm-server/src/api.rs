@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::capture::{now_ms, Shared};
+use crate::analysis::{self, TrackReq};
 use crate::session::{self, local_time, Marker, Recorder};
 
 pub fn routes() -> Router<Shared> {
@@ -23,7 +24,28 @@ pub fn routes() -> Router<Shared> {
         .route("/api/session/stop", post(stop_session))
         .route("/api/session/marker", post(add_marker))
         .route("/api/sessions", get(list_sessions))
-        .route("/api/sessions/{id}", get(get_session))
+        .route("/api/sessions/{id}", get(get_session).patch(patch_session).delete(delete_session))
+        .route("/api/sessions/{id}/timeline", get(session_timeline))
+        .route("/api/sessions/{id}/frames/{index}", get(session_frame))
+        .route("/api/sessions/{id}/track", post(session_track))
+        .route("/api/sessions/{id}/analysis", get(get_analysis).put(put_analysis))
+        .route("/api/sessions/{id}/download", get(download_session))
+}
+
+/// Free and total bytes on the file system holding `path`.
+fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let bs = st.f_frsize as u64;
+    Some((st.f_bavail as u64 * bs, st.f_blocks as u64 * bs))
+}
+
+fn recording_id(s: &Shared) -> Option<String> {
+    s.pipeline.lock().unwrap().recorder.as_ref().map(|r| r.meta.id.clone())
 }
 
 fn err(code: StatusCode, msg: impl ToString) -> Response {
@@ -43,7 +65,9 @@ async fn status(State(s): State<Shared>) -> Json<serde_json::Value> {
             "markers": m.markers, "record_every": m.record_every, "error": err,
         })
     });
-    Json(json!({ "camera": camera, "correction": correction, "recording": recording }))
+    drop(p);
+    let disk = disk_space(&s.data_dir).map(|(free, total)| json!({ "free": free, "total": total }));
+    Json(json!({ "camera": camera, "correction": correction, "recording": recording, "disk": disk }))
 }
 
 #[derive(Deserialize)]
@@ -190,4 +214,188 @@ async fn get_session(State(s): State<Shared>, Path(id): Path<String>) -> Respons
         (Ok(meta), Ok(markers)) => Json(json!({ "session": meta, "markers": markers })).into_response(),
         (Err(e), _) | (_, Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+#[derive(Deserialize)]
+struct PatchReq {
+    name: Option<String>,
+    notes: Option<String>,
+}
+
+async fn patch_session(State(s): State<Shared>, Path(id): Path<String>, Json(req): Json<PatchReq>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    {
+        let mut p = s.pipeline.lock().unwrap();
+        if let Some(rec) = p.recorder.as_mut().filter(|r| r.meta.id == id) {
+            // The running recorder owns session.json; change it there.
+            if let Some(n) = &req.name {
+                rec.meta.name = n.trim().to_string();
+            }
+            if let Some(n) = &req.notes {
+                rec.meta.notes = n.clone();
+            }
+            return match rec.write_meta() {
+                Ok(()) => Json(rec.meta.clone()).into_response(),
+                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+        }
+    }
+    match session::update_meta(&dir, req.name.as_deref(), req.notes.as_deref()) {
+        Ok(m) => Json(m).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn delete_session(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    if recording_id(&s).as_deref() == Some(id.as_str()) {
+        return err(StatusCode::CONFLICT, "session is still recording");
+    }
+    s.analysis.forget(&id);
+    match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await {
+        Ok(Ok(())) => {
+            tracing::info!("deleted session {id}");
+            Json(json!({ "deleted": id })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn io_err(e: std::io::Error) -> Response {
+    let code = if e.kind() == std::io::ErrorKind::NotFound { StatusCode::NOT_FOUND } else { StatusCode::INTERNAL_SERVER_ERROR };
+    err(code, e)
+}
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    max: Option<usize>,
+}
+
+async fn session_timeline(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<TimelineQuery>,
+) -> Response {
+    let r = tokio::task::spawn_blocking(move || {
+        let idx = s.analysis.get(&s.data_dir, &id)?;
+        let idx = idx.lock().unwrap();
+        Ok::<_, std::io::Error>(analysis::timeline(&idx, q.max.unwrap_or(1500).clamp(10, 20_000)))
+    })
+    .await;
+    match r {
+        Ok(Ok(t)) => Json(t).into_response(),
+        Ok(Err(e)) => io_err(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FrameQuery {
+    /// `raw=1`: without halo correction.
+    #[serde(default)]
+    raw: u8,
+}
+
+async fn session_frame(
+    State(s): State<Shared>,
+    Path((id, index)): Path<(String, usize)>,
+    axum::extract::Query(q): axum::extract::Query<FrameQuery>,
+) -> Response {
+    let r = tokio::task::spawn_blocking(move || {
+        let idx = s.analysis.get(&s.data_dir, &id)?;
+        let idx = idx.lock().unwrap();
+        let (e, f) = idx.frame(index, q.raw == 0)?;
+        Ok::<_, std::io::Error>(isotherm_core::wire::encode(&f, e.seq, e.time_ms))
+    })
+    .await;
+    match r {
+        Ok(Ok(pkt)) => ([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], pkt).into_response(),
+        Ok(Err(e)) => io_err(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn session_track(State(s): State<Shared>, Path(id): Path<String>, Json(req): Json<TrackReq>) -> Response {
+    if req.rois.is_empty() || req.rois.len() > 32 {
+        return err(StatusCode::BAD_REQUEST, "1 to 32 regions");
+    }
+    let r = tokio::task::spawn_blocking(move || {
+        let idx = s.analysis.get(&s.data_dir, &id)?;
+        let idx = idx.lock().unwrap();
+        analysis::track(&idx, &req)
+    })
+    .await;
+    match r {
+        Ok(Ok(t)) => Json(t).into_response(),
+        Ok(Err(e)) => io_err(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn get_analysis(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    match std::fs::read(dir.join("analysis.json")) {
+        Ok(b) => ([(axum::http::header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(_) => Json(json!({})).into_response(),
+    }
+}
+
+async fn put_analysis(State(s): State<Shared>, Path(id): Path<String>, Json(v): Json<serde_json::Value>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    let bytes = serde_json::to_vec_pretty(&v).unwrap_or_default();
+    if bytes.len() > 1 << 20 {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "analysis too large");
+    }
+    let tmp = dir.join("analysis.json.tmp");
+    match std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, dir.join("analysis.json"))) {
+        Ok(()) => Json(v).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Streams the session directory as a tar archive.
+async fn download_session(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
+
+    struct ChanWriter(tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>);
+    impl std::io::Write for ChanWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .blocking_send(Ok(axum::body::Bytes::copy_from_slice(buf)))
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client gone"))?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let mut w = std::io::BufWriter::with_capacity(256 << 10, ChanWriter(tx.clone()));
+        let res = analysis::write_tar(&dir, &mut w).and_then(|_| std::io::Write::flush(&mut w));
+        if let Err(e) = res {
+            let _ = tx.blocking_send(Err(e));
+        }
+    });
+    let body = axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "application/x-tar".to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"isotherm-{id}.tar\"")),
+        ],
+        body,
+    )
+        .into_response()
 }

@@ -26,6 +26,48 @@ pub enum Source {
     Demo,
     /// Loop over a recorded session at its original pace.
     Replay(PathBuf),
+    /// Direct USB access (usbdevfs) to the camera: a device node, or the
+    /// first 0bda:5830 found.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    Usb(Option<PathBuf>),
+    /// USB file descriptors handed over by the host app (Android), see [`usb_attach`].
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    UsbFd,
+}
+
+/// USB id of the thermal cameras.
+pub const USB_VID: u16 = 0x0bda;
+pub const USB_PID: u16 = 0x5830;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod usb_slot {
+    use std::os::fd::OwnedFd;
+    use std::sync::{Condvar, Mutex};
+
+    pub static SLOT: Mutex<(Option<OwnedFd>, u64)> = Mutex::new((None, 0));
+    pub static CHANGED: Condvar = Condvar::new();
+}
+
+/// Hands a usbdevfs file descriptor of the camera to the capture thread
+/// (the descriptor is duplicated; the caller keeps its own).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn usb_attach(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    use std::os::fd::{BorrowedFd, OwnedFd};
+    let owned: OwnedFd = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+    let mut s = usb_slot::SLOT.lock().unwrap();
+    s.0 = Some(owned);
+    s.1 += 1;
+    usb_slot::CHANGED.notify_all();
+    Ok(())
+}
+
+/// The camera was unplugged or access was revoked.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn usb_detach() {
+    let mut s = usb_slot::SLOT.lock().unwrap();
+    s.0 = None;
+    s.1 += 1;
+    usb_slot::CHANGED.notify_all();
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -45,6 +87,7 @@ pub struct Shared {
     pub status: Arc<Mutex<Status>>,
     pub pipeline: Arc<Mutex<Pipeline>>,
     pub data_dir: PathBuf,
+    pub analysis: Arc<crate::analysis::Cache>,
 }
 
 impl Shared {
@@ -55,6 +98,7 @@ impl Shared {
             status: Arc::default(),
             pipeline: Arc::new(Mutex::new(Pipeline::new(&data_dir))),
             data_dir,
+            analysis: Arc::default(),
         }
     }
 
@@ -114,6 +158,10 @@ pub fn spawn(source: Source, shared: Shared) {
         .spawn(move || match source {
             Source::Demo => run_demo(&shared),
             Source::Replay(dir) => run_replay(&dir, &shared),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Source::Usb(path) => run_usb(UsbFrom::Path(path), &shared),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Source::UsbFd => run_usb(UsbFrom::Slot, &shared),
             src => run_camera(src, &shared),
         })
         .expect("spawn capture thread");
@@ -288,5 +336,97 @@ fn run_camera(source: Source, shared: &Shared) {
             *s = Status { frames: s.frames, error: Some(err), ..Default::default() };
         });
         std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+enum UsbFrom {
+    Path(Option<PathBuf>),
+    Slot,
+}
+
+/// Streams via usbdevfs; waits for the camera and reconnects on its own.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn run_usb(from: UsbFrom, shared: &Shared) {
+    use crate::uvc;
+    use std::os::fd::OwnedFd;
+
+    let mut counter = Counter::new();
+    let mut seen_gen = 0u64;
+    loop {
+        let (fd, name): (OwnedFd, String) = match &from {
+            UsbFrom::Path(p) => {
+                let path = p.clone().or_else(|| uvc::find_device(USB_VID, USB_PID));
+                let Some(path) = path else {
+                    shared.set_status(|s| *s = Status { frames: s.frames, error: Some("camera 0bda:5830 not found".into()), ..Default::default() });
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+                    Ok(f) => (f.into(), path.display().to_string()),
+                    Err(e) => {
+                        shared.set_status(|s| *s = Status { frames: s.frames, error: Some(format!("{}: {e} (udev rule installed?)", path.display())), ..Default::default() });
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                }
+            }
+            UsbFrom::Slot => {
+                let mut s = usb_slot::SLOT.lock().unwrap();
+                while s.0.is_none() || s.1 == seen_gen {
+                    if s.0.is_none() {
+                        drop(s);
+                        shared.set_status(|st| *st = Status { frames: st.frames, error: Some("Kamera anstecken und Zugriff erlauben".into()), ..Default::default() });
+                        s = usb_slot::SLOT.lock().unwrap();
+                    }
+                    s = usb_slot::CHANGED.wait_timeout(s, Duration::from_secs(1)).unwrap().0;
+                }
+                seen_gen = s.1;
+                match s.0.as_ref().map(|f| f.try_clone()) {
+                    Some(Ok(f)) => (f, "usb".into()),
+                    _ => continue,
+                }
+            }
+        };
+
+        let mut cam = match uvc::Camera::open(fd, WIDTH as u16, UVC_HEIGHT as u16) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("USB camera: {e}");
+                shared.set_status(|s| *s = Status { frames: s.frames, error: Some(format!("USB: {e}")), ..Default::default() });
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        shared.set_status(|s| {
+            s.connected = true;
+            s.device = Some(name.clone());
+            s.card = Some("USB-Wärmebildkamera".into());
+            s.bus = None;
+            s.error = None;
+        });
+        let res = cam.stream(Duration::from_secs(3), |buf| {
+            match ThermalFrame::from_uvc(buf) {
+                Ok(f) => counter.publish(shared, &f),
+                Err(e) => tracing::debug!("skipping frame: {e}"),
+            }
+            // Stop when the host app handed over a new descriptor.
+            !matches!(from, UsbFrom::Slot) || usb_slot::SLOT.lock().unwrap().1 == seen_gen
+        });
+        drop(cam);
+        let err = match res {
+            Ok(()) => "camera changed".to_string(),
+            Err(e) => e.to_string(),
+        };
+        tracing::warn!("USB stream ended: {err}");
+        shared.set_status(|s| *s = Status { frames: s.frames, error: Some(err), ..Default::default() });
+        std::thread::sleep(Duration::from_millis(500));
+        if let UsbFrom::Slot = from {
+            // Retry with the same descriptor (e.g. after a hiccup) unless it was revoked.
+            let s = usb_slot::SLOT.lock().unwrap();
+            if s.0.is_some() && s.1 == seen_gen {
+                seen_gen = seen_gen.wrapping_sub(1);
+            }
+        }
     }
 }

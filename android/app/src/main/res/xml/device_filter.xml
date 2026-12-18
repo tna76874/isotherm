@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 256x192 UVC thermal cameras: 0bda:5830 -->
+    <usb-device vendor-id="3034" product-id="22576" />
+</resources>

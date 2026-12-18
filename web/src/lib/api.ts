@@ -36,6 +36,7 @@ export interface Status {
   camera: CameraStatus
   correction: CorrectionStatus
   recording: RecordingStatus | null
+  disk: { free: number; total: number } | null
 }
 
 export interface SessionMeta {
@@ -51,6 +52,41 @@ export interface SessionMeta {
   dropped: number
   markers: number
   record_every: number
+  camera?: { device: string | null; card: string | null }
+  flatfields?: { from_seq: number; file: string }[]
+}
+
+export interface Timeline {
+  frames: number
+  index: number[]
+  time_ms: number[]
+  min: number[]
+  max: number[]
+  mean: number[]
+}
+
+export interface TrackRoi {
+  kind: 'spot' | 'rect'
+  x: number
+  y: number
+  r?: number
+  w?: number
+  h?: number
+  follow?: boolean
+}
+
+export interface TrackSeries {
+  min: (number | null)[]
+  max: (number | null)[]
+  mean: (number | null)[]
+  x: (number | null)[]
+  y: (number | null)[]
+}
+
+export interface TrackResult {
+  index: number[]
+  time_ms: number[]
+  series: TrackSeries[]
 }
 
 export interface Marker {
@@ -92,5 +128,16 @@ export const api = {
   stopSession: () => call<SessionMeta>('POST', '/api/session/stop'),
   marker: (label: string, kind: string, note = '') => call<Marker>('POST', '/api/session/marker', { label, kind, note }),
   sessions: () => call<SessionMeta[]>('GET', '/api/sessions'),
+  updateSession: (id: string, patch: { name?: string; notes?: string }) =>
+    call<SessionMeta>('PATCH', `/api/sessions/${encodeURIComponent(id)}`, patch),
+  deleteSession: (id: string) => call<unknown>('DELETE', `/api/sessions/${encodeURIComponent(id)}`),
+  timeline: (id: string, max = 1500) => call<Timeline>('GET', `/api/sessions/${encodeURIComponent(id)}/timeline?max=${max}`),
+  track: (id: string, req: { rois: TrackRoi[]; from?: number; to?: number; max_samples?: number; corrected?: boolean }) =>
+    call<TrackResult>('POST', `/api/sessions/${encodeURIComponent(id)}/track`, req),
+  analysis: (id: string) => call<Record<string, unknown>>('GET', `/api/sessions/${encodeURIComponent(id)}/analysis`),
+  putAnalysis: (id: string, data: unknown) => call<unknown>('PUT', `/api/sessions/${encodeURIComponent(id)}/analysis`, data),
+  frameUrl: (id: string, index: number, raw = false) =>
+    `/api/sessions/${encodeURIComponent(id)}/frames/${index}${raw ? '?raw=1' : ''}`,
+  downloadUrl: (id: string) => `/api/sessions/${encodeURIComponent(id)}/download`,
   session: (id: string) => call<{ session: SessionMeta; markers: Marker[] }>('GET', `/api/sessions/${encodeURIComponent(id)}`),
 }

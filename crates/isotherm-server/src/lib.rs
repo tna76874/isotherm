@@ -1,0 +1,103 @@
+//! Isotherm server as a library: the `isotherm` binary and the Android app
+//! both run [`serve`].
+
+pub mod analysis;
+pub mod api;
+pub mod capture;
+pub mod export;
+pub mod pipeline;
+pub mod session;
+pub mod ui;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod uvc;
+pub mod v4l2;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod launch;
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use tokio::sync::broadcast::error::RecvError;
+
+pub use capture::{Shared, Source};
+
+pub struct Options {
+    pub source: Source,
+    pub listen: SocketAddr,
+    /// Directory with the built web UI; `None`: built-in or default directory.
+    pub web: Option<PathBuf>,
+    pub ui: ui::Ui,
+    /// Where calibration and sessions are stored.
+    pub data: PathBuf,
+}
+
+/// Binds the listening socket (port 0 picks a free one).
+pub async fn bind(addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            anyhow::anyhow!(
+                "port {} is already in use (is Isotherm already running?); pick another one, e.g. `make run PORT=9000`",
+                addr.port()
+            )
+        } else {
+            anyhow::anyhow!("cannot listen on {addr}: {e}")
+        }
+    })
+}
+
+/// Runs capture and HTTP server on `listener` until `shutdown` completes,
+/// then closes a running recording cleanly.
+pub async fn serve(
+    opts: Options,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    std::fs::create_dir_all(session::sessions_dir(&opts.data))?;
+    let shared = Shared::new(opts.data.clone());
+    capture::spawn(opts.source, shared.clone());
+
+    let app = Router::new().route("/ws", get(ws_handler)).merge(api::routes());
+    let app = ui::attach(app, opts.ui, opts.web).with_state(shared.clone());
+
+    tracing::info!("listening on http://{}", listener.local_addr()?);
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+
+    // Close a running session cleanly so session.json has its end time.
+    let rec = shared.pipeline.lock().unwrap().recorder.take();
+    if let Some(rec) = rec {
+        rec.stop(capture::now_ms())?;
+    }
+    Ok(())
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| stream_frames(socket, shared))
+}
+
+async fn stream_frames(mut socket: WebSocket, shared: Shared) {
+    let mut rx = shared.frames.subscribe();
+    loop {
+        tokio::select! {
+            frame = rx.recv() => match frame {
+                Ok(pkt) => {
+                    if socket.send(Message::Binary(pkt.as_ref().clone().into())).await.is_err() {
+                        break;
+                    }
+                }
+                // A slow client misses frames instead of building a backlog.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            },
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            },
+        }
+    }
+}

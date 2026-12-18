@@ -308,10 +308,37 @@ pub fn list(data: &Path) -> Vec<SessionMeta> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| read_meta(&e.path()).ok())
+        .filter_map(|e| {
+            let mut m = read_meta(&e.path()).ok()?;
+            // Running sessions update session.json only now and then.
+            m.bytes = m.bytes.max(dir_size(&e.path()));
+            Some(m)
+        })
         .collect();
     v.sort_by(|a, b| b.started_ms.cmp(&a.started_ms));
     v
+}
+
+/// Changes name and notes of a stored session (not the directory name).
+pub fn update_meta(dir: &Path, name: Option<&str>, notes: Option<&str>) -> io::Result<SessionMeta> {
+    let mut meta = read_meta(dir)?;
+    if let Some(n) = name {
+        let n = n.trim();
+        meta.name = if n.is_empty() { "Messung".into() } else { n.into() };
+    }
+    if let Some(n) = notes {
+        meta.notes = n.into();
+    }
+    let json = serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?;
+    let tmp = dir.join("session.json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(tmp, dir.join("session.json"))?;
+    Ok(meta)
+}
+
+/// Total size of the files in a session directory.
+pub fn dir_size(dir: &Path) -> u64 {
+    fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()
 }
 
 /// Resolves a session id to its directory, refusing path tricks.

@@ -1,0 +1,154 @@
+package io.github.tna76874.isotherm
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.content.ContextCompat
+
+/**
+ * Keeps the server and the camera connection alive, also with the screen off,
+ * so a running recording is not interrupted.
+ */
+class ServerService : Service() {
+    companion object {
+        const val PORT = 8080
+        const val VID = 0x0bda
+        const val PID = 0x5830
+        const val ACTION_QUIT = "io.github.tna76874.isotherm.QUIT"
+        const val ACTION_USB_PERMISSION = "io.github.tna76874.isotherm.USB_PERMISSION"
+        private const val CHANNEL = "server"
+        private const val TAG = "isotherm"
+
+        @Volatile
+        var port: Int = 0
+            private set
+
+        fun isCamera(d: UsbDevice?) = d != null && d.vendorId == VID && d.productId == PID
+    }
+
+    private var connection: UsbDeviceConnection? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> if (isCamera(device)) connect()
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> if (isCamera(device)) disconnect()
+                ACTION_USB_PERMISSION -> if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect()
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val data = (getExternalFilesDir(null) ?: filesDir).resolve("data").apply { mkdirs() }
+        val p = Native.start(data.absolutePath, PORT)
+        port = if (p > 0) p else PORT
+        Log.i(TAG, "server on port $port, data in $data")
+
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(ACTION_USB_PERMISSION)
+        }
+        ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "isotherm:server")
+            .apply { acquire() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_QUIT) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val notification = notification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1, notification)
+        }
+        connect()
+        return START_STICKY
+    }
+
+    /** Opens the camera if it is plugged in, asking for access when needed. */
+    fun connect() {
+        if (connection != null) return
+        val usb = getSystemService(USB_SERVICE) as UsbManager
+        val device = usb.deviceList.values.firstOrNull { isCamera(it) } ?: return
+        if (!usb.hasPermission(device)) {
+            val intent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+            val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+            usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, intent, flags))
+            return
+        }
+        val c = usb.openDevice(device) ?: return
+        if (Native.attachUsb(c.fileDescriptor)) {
+            connection = c
+            Log.i(TAG, "camera connected")
+        } else {
+            c.close()
+        }
+    }
+
+    private fun disconnect() {
+        Native.detachUsb()
+        connection?.close()
+        connection = null
+        Log.i(TAG, "camera disconnected")
+    }
+
+    private fun notification(): Notification {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val quit = PendingIntent.getService(
+            this, 1, Intent(this, ServerService::class.java).setAction(ACTION_QUIT), PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.notification_text))
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, getString(R.string.action_quit), quit).build())
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(usbReceiver)
+        disconnect()
+        // Ends a running recording cleanly (session.json gets its end time).
+        Native.stop()
+        wakeLock?.release()
+        super.onDestroy()
+        // The native server cannot be restarted in the same process.
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+}

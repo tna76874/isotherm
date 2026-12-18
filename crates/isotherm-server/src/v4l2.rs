@@ -57,18 +57,19 @@ struct PixFormat {
     xfer_func: u32,
 }
 
-/// `struct v4l2_format`: the union is 200 bytes and 8-aligned (it holds pointers).
+/// `struct v4l2_format`: the union is 200 bytes and pointer-aligned (it holds
+/// pointers), so it is 208 bytes on 64-bit and 204 bytes on 32-bit systems.
 #[repr(C)]
 struct Format {
     type_: u32,
-    _pad: u32,
     fmt: FormatUnion,
 }
 
 #[repr(C)]
 union FormatUnion {
     pix: PixFormat,
-    raw: [u64; 25],
+    raw: [u8; 200],
+    _align: *const libc::c_void,
 }
 
 #[repr(C)]
@@ -106,17 +107,26 @@ struct Buffer {
     timecode: Timecode,
     sequence: u32,
     memory: u32,
-    m: u64, // union { offset; userptr; planes; fd }
+    m: usize, // union { u32 offset; unsigned long userptr; pointer planes; s32 fd }
     length: u32,
     reserved2: u32,
     request_fd: u32,
 }
 
+// Sizes from the kernel headers; they are part of the ioctl numbers.
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::size_of::<Capability>() == 104);
     assert!(std::mem::size_of::<Format>() == 208);
     assert!(std::mem::size_of::<RequestBuffers>() == 20);
     assert!(std::mem::size_of::<Buffer>() == 88);
+};
+// 32-bit: 68 bytes with a 32-bit time_t (Android), 80 with a 64-bit time_t
+// (musl armv7; the kernel has a separate ioctl number for that layout since 5.6).
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(std::mem::size_of::<Format>() == 204);
+    assert!(std::mem::size_of::<Buffer>() == if std::mem::size_of::<libc::timeval>() == 8 { 68 } else { 80 });
 };
 
 const VIDIOC_QUERYCAP: u64 = ioc(R, 0, std::mem::size_of::<Capability>());
@@ -198,8 +208,7 @@ impl Device {
 
         let mut fmt = Format {
             type_: BUF_TYPE_VIDEO_CAPTURE,
-            _pad: 0,
-            fmt: FormatUnion { raw: [0; 25] },
+            fmt: FormatUnion { raw: [0; 200] },
         };
         fmt.fmt.pix = PixFormat { width, height, pixelformat: pixfmt, field: FIELD_NONE, ..Default::default() };
         xioctl(&fd, VIDIOC_S_FMT, &mut fmt)?;

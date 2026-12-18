@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Thermal gradient lens with an isotherm curve. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M54,26a28,28 0,1 1,0 56a28,28 0,1 1,0 -56z">
+        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="82"
+                android:startX="54"
+                android:startY="26"
+                android:type="linear">
+                <item android:color="#FFFFFBE0" android:offset="0" />
+                <item android:color="#FFF9A21A" android:offset="0.3" />
+                <item android:color="#FFD8452C" android:offset="0.55" />
+                <item android:color="#FF8A1C6E" android:offset="0.8" />
+                <item android:color="#FF2C0B5E" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M30,60 C40,48 48,66 58,54 C66,45 72,52 78,48"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+</vector>

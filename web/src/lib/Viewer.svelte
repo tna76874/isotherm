@@ -3,6 +3,13 @@
   import { Renderer } from './renderer'
   import { lut, cssGradient } from './palettes'
   import { toC, type Frame, type Stats } from './protocol'
+  import type { Region } from './regions'
+  import type { Snippet } from 'svelte'
+
+  export interface RegionView extends Region {
+    /** Text next to the region, e.g. the current temperature. */
+    value?: string
+  }
 
   interface Props {
     frame: Frame | null
@@ -15,6 +22,15 @@
     rotate: boolean
     showSpots: boolean
     renderer?: Renderer | null
+    regions?: RegionView[]
+    selected?: string | null
+    /** Drawing tool: click places a spot, drag draws an area. */
+    tool?: 'spot' | 'rect' | null
+    oncreate?: (shape: { kind: 'spot' | 'rect'; x: number; y: number; w: number; h: number }) => void
+    onselect?: (id: string | null) => void
+    /** Hide the colour scale (e.g. in the game). */
+    scale?: boolean
+    children?: Snippet
   }
   let {
     frame,
@@ -27,6 +43,13 @@
     rotate,
     showSpots,
     renderer = $bindable(null),
+    regions = [],
+    selected = null,
+    tool = null,
+    oncreate,
+    onselect,
+    scale = true,
+    children,
   }: Props = $props()
 
   let canvas: HTMLCanvasElement
@@ -59,13 +82,54 @@
     return [mx ? w - 1 - x : x, rotate ? h - 1 - y : y]
   }
 
-  function onMove(e: PointerEvent) {
+  /** Sensor pixel under the pointer, or null outside the image. */
+  function sensorAt(e: PointerEvent): { x: number; y: number } | null {
     const r = wrap.getBoundingClientRect()
     const vx = Math.floor(((e.clientX - r.left) / r.width) * w)
     const vy = Math.floor(((e.clientY - r.top) / r.height) * h)
-    if (vx < 0 || vy < 0 || vx >= w || vy >= h) return (hover = null)
+    if (vx < 0 || vy < 0 || vx >= w || vy >= h) return null
     const [x, y] = view(vx, vy)
-    hover = { x, y }
+    return { x, y }
+  }
+
+  let drag = $state<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null)
+
+  function onMove(e: PointerEvent) {
+    hover = sensorAt(e)
+    if (drag && hover) drag = { a: drag.a, b: hover }
+  }
+
+  function onDown(e: PointerEvent) {
+    const p = sensorAt(e)
+    if (!p) return
+    if (tool) {
+      wrap.setPointerCapture(e.pointerId)
+      drag = { a: p, b: p }
+      return
+    }
+    // Select the region under the pointer, if any.
+    const hit = [...regions].reverse().find((g) =>
+      g.kind === 'spot'
+        ? (p.x - g.x) ** 2 + (p.y - g.y) ** 2 <= (g.r + 3) ** 2
+        : p.x >= g.x - 1 && p.x <= g.x + g.w && p.y >= g.y - 1 && p.y <= g.y + g.h,
+    )
+    onselect?.(hit?.id ?? null)
+  }
+
+  function onUp() {
+    if (!drag || !tool) return
+    const { a, b } = drag
+    drag = null
+    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y)
+    const dw = Math.abs(a.x - b.x) + 1, dh = Math.abs(a.y - b.y) + 1
+    if (tool === 'rect' && dw >= 3 && dh >= 3) oncreate?.({ kind: 'rect', x, y, w: dw, h: dh })
+    else if (tool === 'spot' || (dw < 3 && dh < 3)) oncreate?.({ kind: 'spot', x: a.x, y: a.y, w: 1, h: 1 })
+  }
+
+  /** Screen-space box (in view pixels) of a sensor-space rectangle. */
+  function viewRect(x: number, y: number, rw: number, rh: number) {
+    const p = view(x, y), q = view(x + rw - 1, y + rh - 1)
+    return { x: Math.min(p[0], q[0]), y: Math.min(p[1], q[1]), w: rw, h: rh }
   }
 
   const hoverC = $derived(hover && frame ? toC(frame.raw[hover.y * frame.width + hover.x]) : null)
@@ -79,9 +143,9 @@
   let boxW = $state(0)
   let boxH = $state(0)
   const fit = $derived.by(() => {
-    const availW = Math.max(0, boxW - 64)
-    const scale = Math.min(availW / w, boxH / h)
-    return { width: Math.floor(w * scale), height: Math.floor(h * scale) }
+    const availW = Math.max(0, boxW - (scale ? 64 : 0))
+    const k = Math.min(availW / w, boxH / h)
+    return { width: Math.floor(w * k), height: Math.floor(h * k) }
   })
 
   const canvasTransform = $derived(
@@ -96,7 +160,11 @@
     style:width="{fit.width}px"
     style:height="{fit.height}px"
     onpointermove={onMove}
+    onpointerdown={onDown}
+    onpointerup={onUp}
+    onpointercancel={() => (drag = null)}
     onpointerleave={() => (hover = null)}
+    class:drawing={!!tool}
     role="img"
     aria-label="Wärmebild"
   >
@@ -118,11 +186,36 @@
           <circle class={m.cls} cx={p[0] + 0.5} cy={p[1] + 0.5} r="4" />
         {/each}
       {/if}
+      {#each regions as g (g.id)}
+        {#if g.kind === 'spot'}
+          {@const p = view(g.x, g.y)}
+          <circle class="region" class:sel={g.id === selected} style:stroke={g.color} cx={p[0] + 0.5} cy={p[1] + 0.5} r={g.r + 1.5} />
+          <circle class="dot" style:fill={g.color} cx={p[0] + 0.5} cy={p[1] + 0.5} r="0.8" />
+        {:else}
+          {@const b = viewRect(g.x, g.y, g.w, g.h)}
+          <rect class="region" class:sel={g.id === selected} style:stroke={g.color} x={b.x} y={b.y} width={b.w} height={b.h} />
+        {/if}
+      {/each}
+      {#if drag}
+        {@const b = viewRect(Math.min(drag.a.x, drag.b.x), Math.min(drag.a.y, drag.b.y), Math.abs(drag.a.x - drag.b.x) + 1, Math.abs(drag.a.y - drag.b.y) + 1)}
+        <rect class="draft" x={b.x} y={b.y} width={b.w} height={b.h} />
+      {/if}
       {#if hover}
         {@const p = view(hover.x, hover.y)}
         <rect class="hover" x={p[0]} y={p[1]} width="1" height="1" />
       {/if}
     </svg>
+    {#each regions as g (g.id)}
+      {@const p = g.kind === 'spot' ? view(g.x, g.y) : (() => { const b = viewRect(g.x, g.y, g.w, g.h); return [b.x + b.w, b.y] })()}
+      <span
+        class="tag region-tag"
+        class:left={p[0] > w * 0.8}
+        style:left="{((p[0] + (g.kind === 'spot' ? g.r + 2 : 0)) / w) * 100}%"
+        style:top="{(p[1] / h) * 100}%"
+        style:border-color={g.color}
+        >{g.label}{#if g.value}&nbsp;<b>{g.value}</b>{/if}</span
+      >
+    {/each}
     {#if stats && showSpots}
       {@const pmax = view(stats.max.x, stats.max.y)}
       {@const pmin = view(stats.min.x, stats.min.y)}
@@ -140,6 +233,8 @@
       >
     {/if}
   </div>
+  {@render children?.()}
+  {#if scale}
   <div class="scale" style:height="{fit.height}px">
     <div class="bar" style:background={cssGradient(palette)}></div>
     <div class="labels">
@@ -148,6 +243,7 @@
       {/each}
     </div>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -195,6 +291,36 @@
   }
   circle.cold {
     stroke: #7fd4ff;
+  }
+  .region {
+    fill: none;
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+    filter: drop-shadow(0 0 1px #000);
+  }
+  .region.sel {
+    stroke-width: 3.5;
+  }
+  .dot {
+    stroke: none;
+  }
+  .draft {
+    fill: rgb(255 255 255 / 0.1);
+    stroke: #fff;
+    stroke-dasharray: 4 3;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+  }
+  .frame.drawing {
+    cursor: cell;
+  }
+  .region-tag {
+    border-left: 3px solid;
+    transform: translate(6px, -50%);
+    font-weight: 500;
+  }
+  .region-tag.left {
+    transform: translate(calc(-100% - 6px), -50%);
   }
   rect.hover {
     fill: none;

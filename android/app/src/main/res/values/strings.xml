@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Isotherm</string>
+    <string name="channel_name">Isotherm-Server</string>
+    <string name="notification_text">Kamera und Aufnahme laufen</string>
+    <string name="action_quit">Beenden</string>
+</resources>

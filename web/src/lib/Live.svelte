@@ -1,0 +1,625 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import Viewer, { type RegionView } from './Viewer.svelte'
+  import TimeChart, { type ChartSeries } from './TimeChart.svelte'
+  import type { Renderer } from './renderer'
+  import { palettes } from './palettes'
+  import { toC, fromC } from './protocol'
+  import { api, type Marker, type CalibrationReport } from './api'
+  import { live, useLive, onFrame } from './live.svelte'
+  import { server, poll } from './status.svelte'
+  import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
+  import { snapshotPng } from './snapshot'
+  import { saveBlob } from './save'
+  import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
+
+  interface Props {
+    onopensession?: (id: string) => void
+  }
+  let { onopensession }: Props = $props()
+
+  let renderer = $state<Renderer | null>(null)
+  const frame = $derived(live.frame)
+  const stats = $derived(live.stats)
+  const status = $derived(server.status)
+
+  onMount(() => useLive())
+
+  // --- view settings (kept in localStorage) ----------------------------------
+  const saved = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
+  let palette = $state<string>(saved.palette ?? 'iron')
+  let smooth = $state<boolean>(saved.smooth ?? true)
+  let flip = $state<boolean>(saved.flip ?? false)
+  let rotate = $state<boolean>(saved.rotate ?? false)
+  let showSpots = $state<boolean>(saved.showSpots ?? true)
+  let autoRange = $state<boolean>(saved.autoRange ?? true)
+  let manualLo = $state<number>(saved.manualLo ?? 15)
+  let manualHi = $state<number>(saved.manualHi ?? 35)
+  $effect(() => {
+    localStorage.setItem(
+      'isotherm.view',
+      JSON.stringify({ palette, smooth, flip, rotate, showSpots, autoRange, manualLo, manualHi }),
+    )
+  })
+
+  const lo = $derived(autoRange ? live.autoLo : fromC(Math.min(manualLo, manualHi - 0.5)))
+  const hi = $derived(autoRange ? live.autoHi : fromC(Math.max(manualHi, manualLo + 0.5)))
+
+  function lockRange() {
+    manualLo = Math.round(toC(live.autoLo) * 10) / 10
+    manualHi = Math.round(toC(live.autoHi) * 10) / 10
+    autoRange = false
+  }
+
+  // --- full screen -------------------------------------------------------------
+  let viewEl: HTMLElement
+  let fullscreen = $state(false)
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen()
+    else viewEl.requestFullscreen?.().catch(() => {})
+  }
+  onMount(() => {
+    const h = () => (fullscreen = document.fullscreenElement === viewEl)
+    document.addEventListener('fullscreenchange', h)
+    return () => document.removeEventListener('fullscreenchange', h)
+  })
+
+  // --- measuring regions with a rolling log -----------------------------------
+  let regions = $state<Region[]>(JSON.parse(localStorage.getItem('isotherm.regions') ?? '[]'))
+  let tool = $state<'spot' | 'rect' | null>(null)
+  let selected = $state<string | null>(null)
+  $effect(() => localStorage.setItem('isotherm.regions', JSON.stringify(regions)))
+
+  /** Samples per second kept in the log, and how long it reaches back. */
+  const LOG_HZ = 5
+  let logMinutes = $state(5)
+  type LogRow = { t: number; v: ({ min: number; max: number; mean: number } | null)[] }
+  let log = $state.raw<LogRow[]>([])
+  let lastLog = 0
+
+  onMount(() =>
+    onFrame((f) => {
+      if (!regions.length || f.timeMs - lastLog < 1000 / LOG_HZ) return
+      lastLog = f.timeMs
+      const row = { t: f.timeMs, v: regions.map((g) => measure(f, g)) }
+      const keep = logMinutes * 60 * LOG_HZ
+      log = log.length >= keep ? [...log.slice(log.length - keep + 1), row] : [...log, row]
+    }),
+  )
+
+  function clearLog() {
+    log = []
+  }
+
+  function addRegion(s: { kind: 'spot' | 'rect'; x: number; y: number; w: number; h: number }) {
+    const g = newRegion(s.kind, regions, s.kind === 'spot' ? { x: s.x, y: s.y, r: 1 } : s)
+    regions = [...regions, g]
+    selected = g.id
+    tool = null
+    clearLog()
+  }
+  function removeRegion(id: string) {
+    regions = regions.filter((g) => g.id !== id)
+    if (selected === id) selected = null
+    clearLog()
+  }
+
+  const regionViews = $derived<RegionView[]>(
+    regions.map((g) => {
+      const m = frame ? measure(frame, g) : null
+      return { ...g, value: m ? `${(g.kind === 'spot' ? m.mean : m.max).toFixed(1)}°` : '' }
+    }),
+  )
+
+  // Log columns: index of region in the current list.
+  const chartTimes = $derived(log.map((r) => r.t))
+  const chartSeries = $derived<ChartSeries[]>(
+    regions.map((g, i) => ({
+      label: g.label,
+      color: g.color,
+      values: log.map((r) => r.v[i]?.mean ?? null),
+      lo: g.kind === 'rect' ? log.map((r) => r.v[i]?.min ?? null) : undefined,
+      hi: g.kind === 'rect' ? log.map((r) => r.v[i]?.max ?? null) : undefined,
+    })),
+  )
+
+  function downloadLog() {
+    const csv = seriesCsv(
+      chartTimes,
+      log.map(() => null),
+      regions,
+      regions.map((_, i) => ({
+        min: log.map((r) => r.v[i]?.min ?? null),
+        max: log.map((r) => r.v[i]?.max ?? null),
+        mean: log.map((r) => r.v[i]?.mean ?? null),
+      })),
+    )
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+    saveBlob(`isotherm-live-${stamp}.csv`, new Blob([csv], { type: 'text/csv' }))
+  }
+
+  // --- calibration -----------------------------------------------------------
+  let calibrating = $state(false)
+  let calReport = $state<CalibrationReport | null>(null)
+  let calError = $state('')
+  let calFrames = $state(100)
+  let calRadius = $state(6)
+
+  async function calibrate() {
+    calibrating = true
+    calError = ''
+    calReport = null
+    try {
+      calReport = await api.calibrate(calFrames, calRadius)
+    } catch (e) {
+      calError = (e as Error).message
+    } finally {
+      calibrating = false
+      poll()
+    }
+  }
+  async function toggleCorrection(on: boolean) {
+    try {
+      await api.setCorrection(on)
+    } catch (e) {
+      calError = (e as Error).message
+    }
+    poll()
+  }
+  async function clearCorrection() {
+    if (!confirm('Kalibrierung löschen?')) return
+    await api.clearCorrection()
+    calReport = null
+    poll()
+  }
+
+  // --- measurement session --------------------------------------------------------
+  let sessionName = $state('')
+  let sessionNotes = $state('')
+  let recordEvery = $state(1)
+  let place = $state('')
+  let markNote = $state('')
+  let sessionError = $state('')
+  let markers = $state<Marker[]>([])
+  let lastStopped = $state<string | null>(null)
+
+  const recording = $derived(status?.recording ?? null)
+
+  // Keep the marker list in step with the server (page reloads, other clients).
+  let syncedMarkers = ''
+  $effect(() => {
+    const r = recording
+    const key = r ? `${r.id}:${r.markers}` : ''
+    if (!r || key === syncedMarkers) return
+    syncedMarkers = key
+    api.session(r.id).then((d) => (markers = [...d.markers].reverse().slice(0, 50))).catch(() => {})
+  })
+
+  async function startSession() {
+    sessionError = ''
+    lastStopped = null
+    try {
+      const meta = await api.startSession(sessionName, sessionNotes, recordEvery)
+      markers = []
+      // The analysis opens with the measuring regions placed here.
+      if (regions.length) await api.putAnalysis(meta.id, { regions, from: 0 }).catch(() => {})
+      if (place.trim()) await addMarker('location', place.trim())
+    } catch (e) {
+      sessionError = (e as Error).message
+    }
+    poll()
+  }
+
+  async function stopSession() {
+    sessionError = ''
+    try {
+      const meta = await api.stopSession()
+      lastStopped = meta.id
+    } catch (e) {
+      sessionError = (e as Error).message
+    }
+    poll()
+  }
+
+  async function addMarker(kind: string, label: string, note = '') {
+    if (!recording) return
+    try {
+      const m = await api.marker(label, kind, note)
+      markers = [m, ...markers].slice(0, 50)
+    } catch (e) {
+      sessionError = (e as Error).message
+    }
+  }
+
+  function setPlace() {
+    if (place.trim()) addMarker('location', place.trim())
+  }
+
+  function addMark() {
+    addMarker('mark', markNote.trim() || 'Markierung', place.trim())
+    markNote = ''
+  }
+
+  // --- snapshot ----------------------------------------------------------------
+  function snapshot() {
+    if (!renderer || !frame || !stats) return
+    snapshotPng(renderer, frame, stats, { flip, rotate, regions: regionViews })
+    if (recording) addMarker('photo', 'Foto', place.trim())
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement).tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+    const k = e.key.toLowerCase()
+    if (k === 'm') addMark()
+    else if (k === 'p') snapshot()
+    else if (k === 'f') toggleFullscreen()
+    else if (k === 'escape') tool = null
+    else if ((k === 'delete' || k === 'backspace') && selected) removeRegion(selected)
+  }
+
+  let now = $state(Date.now())
+  onMount(() => {
+    const t = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(t)
+  })
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<main>
+  <section class="view" class:fs={fullscreen} bind:this={viewEl}>
+    <div class="toolbar">
+      <div class="seg">
+        <button class:active={tool === 'spot'} onclick={() => (tool = tool === 'spot' ? null : 'spot')} title="Messpunkt: ins Bild klicken">
+          ⊙ Punkt
+        </button>
+        <button class:active={tool === 'rect'} onclick={() => (tool = tool === 'rect' ? null : 'rect')} title="Messfeld: im Bild aufziehen">
+          ▭ Feld
+        </button>
+      </div>
+      {#if tool}<span class="hint">{tool === 'spot' ? 'Ins Bild klicken' : 'Rechteck im Bild aufziehen'} · Esc bricht ab</span>{/if}
+      <span class="grow"></span>
+      {#if fullscreen && recording}
+        <span class="rec"><i></i> REC {fmtDuration(now - recording.started_ms)}</span>
+      {/if}
+      <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
+      <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕ Vollbild beenden' : '⤢ Vollbild'}</button>
+    </div>
+    <div class="image" ondblclick={() => !tool && toggleFullscreen()} role="presentation">
+      <Viewer
+        {frame}
+        {stats}
+        {lo}
+        {hi}
+        {palette}
+        {smooth}
+        {flip}
+        {rotate}
+        {showSpots}
+        bind:renderer
+        regions={regionViews}
+        {selected}
+        {tool}
+        oncreate={addRegion}
+        onselect={(id) => (selected = id)}
+      />
+    </div>
+    {#if stats}
+      <div class="readouts">
+        <div><span>Max</span><b class="hot">{toC(stats.max.raw).toFixed(1)} °C</b></div>
+        <div><span>Mitte</span><b>{toC(stats.center.raw).toFixed(1)} °C</b></div>
+        <div><span>Min</span><b class="cold">{toC(stats.min.raw).toFixed(1)} °C</b></div>
+        <div><span>Mittel</span><b>{toC(stats.meanRaw).toFixed(1)} °C</b></div>
+        <div><span>Spanne</span><b>{((stats.max.raw - stats.min.raw) / 64).toFixed(1)} K</b></div>
+      </div>
+    {/if}
+    {#if regions.length && !fullscreen}
+      <div class="livechart">
+        <TimeChart times={chartTimes} series={chartSeries} height={130} clock />
+      </div>
+    {/if}
+  </section>
+
+  <aside>
+    <!-- Measurement ------------------------------------------------------------>
+    <details open>
+      <summary>Messung</summary>
+      {#if !recording}
+        <label>Bezeichnung <input bind:value={sessionName} placeholder="z. B. Objekt, Bauteil, Versuch" /></label>
+        <label>Notizen <textarea bind:value={sessionNotes} rows="2" placeholder="Bedingungen, Umgebungstemperatur, Aufbau …"></textarea></label>
+        <label
+          >Aufnahmerate
+          <select bind:value={recordEvery}>
+            <option value={1}>25 fps (jedes Bild)</option>
+            <option value={5}>5 fps</option>
+            <option value={25}>1 fps</option>
+          </select>
+        </label>
+        <label>Ort <input bind:value={place} placeholder="optional, z. B. Prüfstand 2" /></label>
+        <button class="primary rec-btn" onclick={startSession} disabled={!status?.camera.connected}>
+          ● Messung starten
+        </button>
+        {#if lastStopped}
+          <button class="link-btn" onclick={() => onopensession?.(lastStopped!)}>→ Gerade beendete Messung auswerten</button>
+        {/if}
+        {#if !status?.correction.available}
+          <p class="hint">Tipp: Vor der Messung die Halo-Korrektur kalibrieren (unten).</p>
+        {/if}
+      {:else}
+        <div class="recbox">
+          <div class="kv"><span>Messung</span><b>{recording.name}</b></div>
+          <div class="kv"><span>Dauer</span><b>{fmtDuration(now - recording.started_ms)}</b></div>
+          <div class="kv"><span>Bilder</span><b>{recording.frames.toLocaleString('de-DE')}</b></div>
+          <div class="kv"><span>Größe</span><b>{fmtBytes(recording.bytes)}</b></div>
+          {#if status?.disk}
+            <div class="kv"><span>Frei</span><b>{fmtBytes(status.disk.free)}</b></div>
+          {/if}
+          {#if recording.dropped > 0}
+            <div class="kv warn"><span>Verworfen</span><b>{recording.dropped}</b></div>
+          {/if}
+          {#if recording.error}<p class="error">{recording.error}</p>{/if}
+        </div>
+        <div class="row">
+          <input bind:value={place} placeholder="Ort / Abschnitt" onkeydown={(e) => e.key === 'Enter' && setPlace()} />
+          <button onclick={setPlace}>Ort setzen</button>
+        </div>
+        <div class="row">
+          <input
+            bind:value={markNote}
+            placeholder="Markierung, z. B. Auffälligkeit oben links"
+            onkeydown={(e) => e.key === 'Enter' && addMark()}
+          />
+          <button onclick={addMark} title="Taste M">Markieren</button>
+        </div>
+        <div class="row">
+          <button onclick={snapshot} title="Taste P">Foto</button>
+          <button class="danger" onclick={stopSession}>■ Messung beenden</button>
+        </div>
+        {#if markers.length}
+          <ul class="markers">
+            {#each markers as m (m.time_ms)}
+              <li>
+                <time>{fmtTime(m.time_ms)}</time>
+                <span class="kind {m.kind}">{kindLabel[m.kind] ?? m.kind}</span>
+                {m.label}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+      {#if sessionError}<p class="error">{sessionError}</p>{/if}
+    </details>
+
+    <!-- Measuring regions --------------------------------------------------->
+    <details open>
+      <summary>Messpunkte ({regions.length})</summary>
+      {#if !regions.length}
+        <p class="hint">
+          Mit <b>⊙ Punkt</b> oder <b>▭ Feld</b> über dem Bild Stellen markieren, deren Temperatur verfolgt werden soll. Der
+          Verlauf erscheint unter dem Bild; bei einer Messung werden die Punkte für die Auswertung übernommen.
+        </p>
+      {:else}
+        <ul class="regions">
+          {#each regions as g, i (g.id)}
+            {@const m = frame ? measure(frame, g) : null}
+            <li class:sel={selected === g.id}>
+              <i class="swatch" style:background={g.color}></i>
+              <input class="name" bind:value={regions[i].label} onfocus={() => (selected = g.id)} />
+              <span class="val">
+                {#if m}{m.mean.toFixed(1)}°{#if g.kind === 'rect'}<small> {m.min.toFixed(1)}…{m.max.toFixed(1)}</small>{/if}{/if}
+              </span>
+              {#if g.kind === 'spot'}
+                <select bind:value={regions[i].r} title="Größe des Messpunkts">
+                  <option value={0}>1 px</option>
+                  <option value={1}>3 px</option>
+                  <option value={2}>5 px</option>
+                  <option value={4}>9 px</option>
+                </select>
+              {/if}
+              <button class="ghost x" onclick={() => removeRegion(g.id)} title="Entfernen">✕</button>
+              <small class="desc">{describe(g)}</small>
+            </li>
+          {/each}
+        </ul>
+        <div class="row">
+          <label
+            >Verlauf
+            <select bind:value={logMinutes}>
+              <option value={1}>1 min</option>
+              <option value={5}>5 min</option>
+              <option value={15}>15 min</option>
+              <option value={30}>30 min</option>
+            </select></label
+          >
+          <button onclick={downloadLog} disabled={!log.length}>CSV</button>
+          <button class="ghost" onclick={clearLog}>Leeren</button>
+        </div>
+        <p class="hint">Live-Verlauf: 5 Werte/s, nur in diesem Browserfenster. Vollständig und mit Objektverfolgung: Messung aufnehmen und auswerten.</p>
+      {/if}
+    </details>
+
+    <!-- Display ----------------------------------------------------------->
+    <details open>
+      <summary>Anzeige</summary>
+      <div class="palettes">
+        {#each palettes as p (p.id)}
+          <button class:active={palette === p.id} onclick={() => (palette = p.id)}>{p.label}</button>
+        {/each}
+      </div>
+      <div class="row">
+        <label class="check"><input type="checkbox" bind:checked={autoRange} /> Auto-Bereich</label>
+        {#if autoRange}
+          <button onclick={lockRange} title="Aktuellen Bereich festhalten, damit Bilder vergleichbar bleiben">Fixieren</button>
+        {/if}
+      </div>
+      {#if !autoRange}
+        <div class="row">
+          <label>Min °C <input type="number" step="0.5" bind:value={manualLo} /></label>
+          <label>Max °C <input type="number" step="0.5" bind:value={manualHi} /></label>
+        </div>
+      {/if}
+      <div class="checks">
+        <label class="check"><input type="checkbox" bind:checked={smooth} /> Interpolieren</label>
+        <label class="check"><input type="checkbox" bind:checked={showSpots} /> Min/Max zeigen</label>
+        <label class="check"><input type="checkbox" bind:checked={flip} /> Spiegeln</label>
+        <label class="check"><input type="checkbox" bind:checked={rotate} /> 180° drehen</label>
+      </div>
+    </details>
+
+    <!-- Calibration ------------------------------------------------------->
+    <details open={!status?.correction.available}>
+      <summary>Halo-Korrektur</summary>
+      <p class="hint">
+        Kamera auf eine große, gleichmäßig temperierte Fläche richten (Innenwand, Tür, Karton) und während der
+        Kalibrierung langsam darüber schwenken. Heizkörper, Fenster und Lampen nicht ins Bild nehmen. Am besten
+        nach 10 Minuten Aufwärmzeit, bei größerer Umgebungsänderung wiederholen.
+      </p>
+      <div class="row">
+        <label>Bilder <input type="number" min="10" max="500" bind:value={calFrames} /></label>
+        <label title="Glättungsradius in Pixeln: größer = nur großflächiger Ring, kleiner = auch feine Muster"
+          >Glättung <input type="number" min="0" max="30" bind:value={calRadius} /></label
+        >
+      </div>
+      <button class="primary" onclick={calibrate} disabled={calibrating || !status?.camera.connected}>
+        {#if calibrating}
+          Kalibriere … {status?.correction.calibrating ? `${status.correction.calibrating[0]}/${status.correction.calibrating[1]}` : ''}
+        {:else}
+          Auf Fläche kalibrieren
+        {/if}
+      </button>
+      {#if calReport}
+        <div class="report" class:bad={calReport.problems.length > 0}>
+          <div class="kv"><span>Fläche</span><b>{calReport.scene_celsius.toFixed(1)} °C</b></div>
+          <div class="kv"><span>Halo-Spanne</span><b>{calReport.halo_span_celsius.toFixed(2)} K</b></div>
+          <div class="kv"><span>Restrauschen</span><b>{calReport.residual_std_celsius.toFixed(2)} K</b></div>
+          <div class="kv"><span>Schwenk/Rauschen</span><b>{calReport.temporal_std_celsius.toFixed(2)} K</b></div>
+          {#each calReport.problems as p (p)}
+            <p>⚠ {p}</p>
+          {/each}
+          {#if calReport.problems.length}
+            <p>Kalibrierung ist trotzdem aktiv. Besser wiederholen oder ausschalten.</p>
+          {/if}
+        </div>
+      {/if}
+      {#if status?.correction.available}
+        <div class="row">
+          <label class="check"
+            ><input
+              type="checkbox"
+              checked={status.correction.enabled}
+              onchange={(e) => toggleCorrection(e.currentTarget.checked)}
+            /> Korrektur aktiv</label
+          >
+          <button class="ghost" onclick={clearCorrection}>Löschen</button>
+        </div>
+        {#if status.correction.created_ms}
+          <p class="hint">Kalibriert {new Date(status.correction.created_ms).toLocaleString('de-DE')}</p>
+        {/if}
+      {/if}
+      {#if calError}<p class="error">{calError}</p>{/if}
+    </details>
+
+    {#if server.error}<p class="error">Server: {server.error}</p>{/if}
+  </aside>
+</main>
+
+<style>
+  .view {
+    position: relative;
+  }
+  .image {
+    flex: 1;
+    min-height: 0;
+  }
+  .livechart {
+    flex: none;
+    padding: 6px 8px 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  /* Full screen: image fills the screen, readouts float over it. */
+  .view.fs {
+    background: #000;
+    padding: 0;
+    gap: 0;
+  }
+  .view.fs .toolbar {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    z-index: 3;
+    opacity: 0.25;
+    transition: opacity 0.2s;
+  }
+  .view.fs .toolbar:hover {
+    opacity: 1;
+  }
+  .view.fs .readouts {
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3;
+    flex-wrap: nowrap;
+  }
+  .view.fs .readouts div {
+    background: rgb(0 0 0 / 0.55);
+    border-color: transparent;
+    backdrop-filter: blur(4px);
+  }
+  .view.fs .image {
+    padding: 8px;
+  }
+  ul.regions {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  ul.regions li {
+    display: grid;
+    grid-template-columns: 12px 1fr auto auto auto;
+    gap: 2px 6px;
+    align-items: center;
+    padding: 5px 4px;
+    border-top: 1px solid var(--line);
+  }
+  ul.regions li.sel {
+    background: rgb(255 255 255 / 0.03);
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+  .name {
+    padding: 3px 6px !important;
+    font-weight: 600;
+  }
+  .val {
+    font: 600 14px var(--mono);
+    text-align: right;
+  }
+  .val small {
+    display: block;
+    font: 11px var(--mono);
+    color: var(--muted);
+  }
+  ul.regions select {
+    width: auto;
+    padding: 3px 4px;
+    font-size: 12px;
+  }
+  ul.regions li > .x {
+    padding: 3px 7px;
+    grid-column: 5;
+  }
+  .desc {
+    grid-column: 2 / -1;
+    color: var(--muted);
+    font-size: 11px;
+  }
+</style>

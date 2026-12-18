@@ -1,0 +1,18 @@
+[package]
+name = "isotherm-android"
+description = "JNI bridge: runs the Isotherm server inside the Android app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "isotherm"
+crate-type = ["cdylib"]
+
+# Only the Android build has content; on other targets the library is empty.
+[target.'cfg(target_os = "android")'.dependencies]
+isotherm-server = { path = "../isotherm-server", default-features = false, features = ["embed-app"] }
+jni = "0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -119,34 +119,62 @@ impl<R: Read> Reader<R> {
     }
 }
 
+/// One record as stored, payload still compressed.
+pub struct RawRecord {
+    pub seq: u32,
+    pub time_ms: u64,
+    pub payload: Vec<u8>,
+}
+
+impl RawRecord {
+    /// Bytes the record takes in the file.
+    pub fn stored_len(&self) -> u64 {
+        16 + self.payload.len() as u64
+    }
+
+    pub fn decode(&self, width: usize, height: usize) -> io::Result<Record> {
+        match decode_payload(&self.payload, width * height) {
+            Some(raw) => Ok(Record { seq: self.seq, time_ms: self.time_ms, frame: ThermalFrame { width, height, raw } }),
+            None => Err(io::Error::new(io::ErrorKind::InvalidData, format!("corrupt frame {}", self.seq))),
+        }
+    }
+}
+
+/// Reads the next record at the current position. `Ok(None)` at the end of
+/// the file and for an incomplete record (still being written, or cut off).
+pub fn read_raw<R: Read>(r: &mut R) -> io::Result<Option<RawRecord>> {
+    let mut h = [0u8; 16];
+    match r.read_exact(&mut h) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes(h[0..4].try_into().unwrap()) as usize;
+    if len > 4 << 20 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "implausible record length"));
+    }
+    let seq = u32::from_le_bytes(h[4..8].try_into().unwrap());
+    let time_ms = u64::from_le_bytes(h[8..16].try_into().unwrap());
+    let mut payload = vec![0u8; len];
+    match r.read_exact(&mut payload) {
+        Ok(()) => Ok(Some(RawRecord { seq, time_ms, payload })),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Length of the file header; the first record starts here.
+pub const HEADER_LEN: u64 = 16;
+
 impl<R: Read> Iterator for Reader<R> {
     type Item = io::Result<Record>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut h = [0u8; 16];
-        match self.inner.read_exact(&mut h) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return None,
-            Err(e) => return Some(Err(e)),
+        match read_raw(&mut self.inner) {
+            Ok(Some(raw)) => Some(raw.decode(self.width, self.height)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
         }
-        let len = u32::from_le_bytes(h[0..4].try_into().unwrap()) as usize;
-        let seq = u32::from_le_bytes(h[4..8].try_into().unwrap());
-        let time_ms = u64::from_le_bytes(h[8..16].try_into().unwrap());
-        let mut payload = vec![0u8; len];
-        match self.inner.read_exact(&mut payload) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return None,
-            Err(e) => return Some(Err(e)),
-        }
-        let n = self.width * self.height;
-        Some(match decode_payload(&payload, n) {
-            Some(raw) => Ok(Record {
-                seq,
-                time_ms,
-                frame: ThermalFrame { width: self.width, height: self.height, raw },
-            }),
-            None => Err(io::Error::new(io::ErrorKind::InvalidData, format!("corrupt frame {seq}"))),
-        })
     }
 }
 

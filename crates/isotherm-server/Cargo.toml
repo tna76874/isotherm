@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "isotherm"
 path = "src/main.rs"
@@ -17,8 +20,18 @@ clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
+tokio-stream = "0.1"
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde_json = "1"
+rust-embed = { version = "8", optional = true }
+mime_guess = { version = "2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[features]
+# Builds the web UI (web/dist and web/dist-game) into the binary, so a single
+# file runs everywhere. Build the UI first: `make build` does both.
+embed = ["embed-app", "embed-game"]
+embed-app = ["dep:rust-embed", "dep:mime_guess"]
+embed-game = ["dep:rust-embed", "dep:mime_guess"]

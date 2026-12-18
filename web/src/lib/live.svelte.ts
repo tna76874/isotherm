@@ -1,0 +1,81 @@
+// The live WebSocket stream, opened while a view that shows it is mounted.
+
+import { parseFrame, stats as frameStats, fromC, type Frame, type Stats } from './protocol'
+
+const MIN_SPAN = 64 // 1 K
+
+export const live = $state<{
+  frame: Frame | null
+  stats: Stats | null
+  ws: 'connecting' | 'open' | 'closed'
+  fps: number
+  /** Smoothed 1st/99th percentile, for the automatic colour range. */
+  autoLo: number
+  autoHi: number
+}>({ frame: null, stats: null, ws: 'closed', fps: 0, autoLo: fromC(15), autoHi: fromC(35) })
+
+type Listener = (f: Frame, s: Stats) => void
+const listeners = new Set<Listener>()
+/** Called for every frame (e.g. to log measuring regions). */
+export function onFrame(l: Listener): () => void {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+
+let socket: WebSocket | null = null
+let users = 0
+let retry: ReturnType<typeof setTimeout> | undefined
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  const ws = new WebSocket(`${proto}://${location.host}/ws`)
+  socket = ws
+  ws.binaryType = 'arraybuffer'
+  live.ws = 'connecting'
+  let count = 0
+  let t0 = performance.now()
+  let first = true
+  ws.onopen = () => (live.ws = 'open')
+  ws.onmessage = (ev) => {
+    const f = parseFrame(ev.data as ArrayBuffer)
+    if (!f) return
+    const s = frameStats(f)
+    let a = s.p1, b = s.p99
+    if (b - a < MIN_SPAN) {
+      const m = (a + b) / 2
+      a = m - MIN_SPAN / 2
+      b = m + MIN_SPAN / 2
+    }
+    const k = first ? 1 : 0.15
+    first = false
+    live.autoLo += (a - live.autoLo) * k
+    live.autoHi += (b - live.autoHi) * k
+    live.frame = f
+    live.stats = s
+    for (const l of listeners) l(f, s)
+    count++
+    const now = performance.now()
+    if (now - t0 >= 1000) {
+      live.fps = (count * 1000) / (now - t0)
+      count = 0
+      t0 = now
+    }
+  }
+  ws.onclose = () => {
+    live.ws = 'closed'
+    if (socket === ws && users > 0) retry = setTimeout(connect, 1500)
+  }
+}
+
+/** Opens the stream while at least one user holds it; returns the release function. */
+export function useLive(): () => void {
+  if (users++ === 0) connect()
+  return () => {
+    if (--users > 0) return
+    clearTimeout(retry)
+    const s = socket
+    socket = null
+    s?.close()
+    live.ws = 'closed'
+  }
+}

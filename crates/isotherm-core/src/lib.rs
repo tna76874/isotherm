@@ -153,6 +153,7 @@ impl Stats {
 /// | 24     | w*h*2| raw values, row-major `u16`        |
 pub mod flatfield;
 pub mod record;
+pub mod track;
 
 pub mod wire {
     use super::ThermalFrame;

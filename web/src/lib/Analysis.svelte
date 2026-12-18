@@ -1,0 +1,960 @@
+<script lang="ts">
+  import { onMount, untrack } from 'svelte'
+  import Viewer, { type RegionView } from './Viewer.svelte'
+  import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
+  import type { Renderer } from './renderer'
+  import { palettes } from './palettes'
+  import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
+  import { api, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { server, poll } from './status.svelte'
+  import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
+  import { snapshotPng } from './snapshot'
+  import { saveBlob, saveUrl } from './save'
+  import { fmtBytes, fmtDuration, fmtDate, fmtTime, kindLabel } from './format'
+
+  interface Props {
+    sessionId: string | null
+    onselect: (id: string | null) => void
+  }
+  let { sessionId, onselect }: Props = $props()
+
+  // --- session list ------------------------------------------------------------
+  let sessions = $state<SessionMeta[]>([])
+  let filter = $state('')
+  let listError = $state('')
+  async function loadSessions() {
+    try {
+      sessions = await api.sessions()
+      listError = ''
+    } catch (e) {
+      listError = (e as Error).message
+    }
+  }
+  onMount(() => {
+    loadSessions()
+    poll()
+  })
+  const recordingId = $derived(server.status?.recording?.id ?? null)
+  const shown = $derived(
+    sessions.filter((s) => {
+      const q = filter.trim().toLowerCase()
+      return !q || s.name.toLowerCase().includes(q) || s.notes.toLowerCase().includes(q) || s.id.includes(q)
+    }),
+  )
+  const totalBytes = $derived(sessions.reduce((a, s) => a + s.bytes, 0))
+
+  // --- the open session --------------------------------------------------------
+  let meta = $state<SessionMeta | null>(null)
+  let markers = $state<Marker[]>([])
+  let timeline = $state.raw<Timeline | null>(null)
+  let loadError = $state('')
+  let loading = $state(false)
+  let cur = $state(0)
+  let frame = $state.raw<Frame | null>(null)
+  let stats = $state.raw<Stats | null>(null)
+  let renderer = $state<Renderer | null>(null)
+
+  let regions = $state<Region[]>([])
+  let from = $state(0)
+  let to = $state<number | null>(null)
+  let corrected = $state(true)
+  let result = $state.raw<TrackResult | null>(null)
+  let resultKey = $state('')
+  let tracking = $state(false)
+  let trackError = $state('')
+  let valueKind = $state<'mean' | 'max' | 'min'>('mean')
+  let tool = $state<'spot' | 'rect' | null>(null)
+  let selected = $state<string | null>(null)
+  let loadedFor = ''
+
+  const frames = $derived(timeline?.frames ?? 0)
+  const last = $derived(Math.max(0, frames - 1))
+  const toIdx = $derived(to == null ? last : Math.min(to, last))
+
+  async function open(id: string) {
+    loading = true
+    loadError = ''
+    result = null
+    timeline = null
+    frame = null
+    stats = null
+    playing = false
+    tool = null
+    selected = null
+    loadedFor = ''
+    try {
+      const [d, a] = await Promise.all([api.session(id), api.analysis(id)])
+      meta = d.session
+      markers = d.markers
+      regions = Array.isArray(a.regions) ? (a.regions as Region[]) : []
+      from = typeof a.from === 'number' ? a.from : 0
+      to = typeof a.to === 'number' ? a.to : null
+      corrected = a.corrected !== false
+      timeline = await api.timeline(id)
+      cur = Math.min(from, Math.max(0, timeline.frames - 1))
+      loadedFor = id
+      if (regions.length && timeline.frames) runTrack()
+    } catch (e) {
+      loadError = (e as Error).message
+      meta = null
+    } finally {
+      loading = false
+    }
+  }
+
+  $effect(() => {
+    const id = sessionId
+    untrack(() => {
+      if (id && id !== meta?.id) open(id)
+      if (!id) meta = null
+    })
+  })
+
+  // Save regions and range with the session (debounced).
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => {
+    const data = { regions: $state.snapshot(regions), from, to, corrected }
+    const id = meta?.id
+    if (!id || id !== loadedFor) return
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => api.putAnalysis(id, data).catch(() => {}), 700)
+  })
+
+  // --- frames ------------------------------------------------------------------
+  const cache = new Map<string, Frame>()
+  let wanted = ''
+  let inflight = false
+  async function fetchFrame(i: number) {
+    if (!meta) return
+    const key = `${meta.id}:${i}:${corrected ? 1 : 0}`
+    wanted = key
+    const hit = cache.get(key)
+    if (hit) return show(hit)
+    if (inflight) return // the loop below picks up `wanted` when done
+    inflight = true
+    try {
+      while (true) {
+        const k = wanted
+        const [id, idx, c] = k.split(':')
+        const r = await fetch(api.frameUrl(id, +idx, c === '0'))
+        const f = r.ok ? parseFrame(await r.arrayBuffer()) : null
+        if (f) {
+          cache.set(k, f)
+          if (cache.size > 120) cache.delete(cache.keys().next().value!)
+          if (k === wanted) show(f)
+        }
+        if (k === wanted) break
+      }
+    } finally {
+      inflight = false
+    }
+  }
+  function show(f: Frame) {
+    frame = f
+    stats = frameStats(f)
+  }
+  $effect(() => {
+    void corrected
+    if (meta && frames) fetchFrame(Math.min(cur, last))
+  })
+
+  // --- playback ----------------------------------------------------------------
+  let playing = $state(false)
+  let speed = $state(1)
+  $effect(() => {
+    if (!playing || !timeline) return
+    let raf = 0
+    let tPrev = performance.now()
+    let pos = untrack(() => cur)
+    const tl = timeline
+    // Frame rate of the recording, from the overview (index per time).
+    const span = tl.time_ms[tl.time_ms.length - 1] - tl.time_ms[0]
+    const fps = span > 0 ? (tl.frames - 1) / (span / 1000) : 25
+    const step = (now: number) => {
+      pos += ((now - tPrev) / 1000) * fps * speed
+      tPrev = now
+      if (pos >= toIdx) {
+        cur = toIdx
+        playing = false
+        return
+      }
+      if (!inflight) cur = Math.floor(pos)
+      raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  })
+
+  function seekTime(t: number) {
+    if (!timeline || !timeline.time_ms.length) return
+    const ts = timeline.time_ms, ix = timeline.index
+    let k = 0
+    while (k < ts.length - 1 && ts[k + 1] <= t) k++
+    const a = ts[k], b = k + 1 < ts.length ? ts[k + 1] : a
+    const ia = ix[k], ib = k + 1 < ix.length ? ix[k + 1] : last
+    const f = b > a ? Math.min(1, Math.max(0, (t - a) / (b - a))) : 0
+    cur = Math.round(ia + (ib - ia) * f)
+  }
+  /** Approximate time of frame i, from the overview. */
+  function timeOf(i: number) {
+    if (frame && i === cur) return frame.timeMs
+    if (!timeline || !timeline.index.length) return 0
+    const ix = timeline.index, ts = timeline.time_ms
+    let k = 0
+    while (k < ix.length - 1 && ix[k + 1] <= i) k++
+    const ib = k + 1 < ix.length ? ix[k + 1] : last
+    const tb = k + 1 < ts.length ? ts[k + 1] : ts[ts.length - 1]
+    return ib > ix[k] ? ts[k] + ((tb - ts[k]) * (i - ix[k])) / (ib - ix[k]) : ts[k]
+  }
+
+  // --- display -----------------------------------------------------------------
+  const view = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
+  let palette = $state<string>(view.palette ?? 'iron')
+  let smooth = $state<boolean>(view.smooth ?? true)
+  let flip = $state<boolean>(view.flip ?? false)
+  let rotate = $state<boolean>(view.rotate ?? false)
+  let showSpots = $state<boolean>(view.showSpots ?? true)
+  /** frame: per frame (1st/99th percentile); session: fixed over the whole recording. */
+  let rangeMode = $state<'frame' | 'session'>('frame')
+  const lo = $derived(
+    rangeMode === 'session' && timeline?.min.length ? fromC(Math.min(...timeline.min)) : (stats?.p1 ?? fromC(15)),
+  )
+  const hi = $derived(
+    rangeMode === 'session' && timeline?.max.length
+      ? fromC(Math.max(...timeline.max))
+      : Math.max((stats?.p99 ?? fromC(35)), (stats?.p1 ?? 0) + 64),
+  )
+
+  // --- regions -------------------------------------------------------------------
+  const regionsKey = $derived(JSON.stringify({ r: regions.map(({ kind, x, y, r, w, h, follow }) => ({ kind, x, y, r, w, h, follow })), from, to, corrected }))
+  const stale = $derived(!!result && resultKey !== regionsKey)
+
+  function addRegion(s: { kind: 'spot' | 'rect'; x: number; y: number; w: number; h: number }) {
+    const g = newRegion(s.kind, regions, s.kind === 'spot' ? { x: s.x, y: s.y, r: 1 } : s)
+    // Regions are placed in the start frame of the analysis.
+    if (cur !== from) from = cur
+    regions = [...regions, g]
+    selected = g.id
+    tool = null
+  }
+  function removeRegion(id: string) {
+    regions = regions.filter((g) => g.id !== id)
+    if (selected === id) selected = null
+  }
+
+  /** Position of each region in the current frame (following regions move). */
+  function placed(g: Region, i: number): Region {
+    if (!result || stale || !g.follow) return g
+    const k = nearestSample(cur)
+    const x = result.series[i]?.x[k], y = result.series[i]?.y[k]
+    if (k < 0 || x == null || y == null) return g
+    return g.kind === 'spot' ? { ...g, x: Math.round(x), y: Math.round(y) } : { ...g, x: Math.round(x - g.w / 2), y: Math.round(y - g.h / 2) }
+  }
+  function nearestSample(i: number) {
+    if (!result) return -1
+    const ix = result.index
+    let a = 0, b = ix.length - 1
+    if (b < 0 || i < ix[0] || i > ix[b]) return -1
+    while (b - a > 1) {
+      const m = (a + b) >> 1
+      if (ix[m] <= i) a = m
+      else b = m
+    }
+    return ix[b] <= i ? b : a
+  }
+
+  const placedRegions = $derived(regions.map((g, i) => placed(g, i)))
+  const regionViews = $derived<RegionView[]>(
+    placedRegions.map((g) => {
+      const m = frame ? measure(frame, g) : null
+      return { ...g, value: m ? `${(g.kind === 'spot' ? m.mean : m.max).toFixed(1)}°` : '' }
+    }),
+  )
+
+  async function runTrack() {
+    if (!meta || !regions.length) return
+    tracking = true
+    trackError = ''
+    const key = regionsKey
+    try {
+      result = await api.track(meta.id, {
+        rois: regions.map(({ kind, x, y, r, w, h, follow }) => ({ kind, x, y, r, w, h, follow })),
+        from,
+        to: toIdx,
+        max_samples: 3000,
+        corrected,
+      })
+      resultKey = key
+    } catch (e) {
+      trackError = (e as Error).message
+    } finally {
+      tracking = false
+    }
+  }
+
+  interface RegionStats {
+    min: number
+    max: number
+    mean: number
+    first: number
+    last: number
+    /** Linear trend of the mean, K per minute. */
+    slope: number
+  }
+  const regionStats = $derived.by<(RegionStats | null)[]>(() => {
+    if (!result) return []
+    const t = result.time_ms
+    return result.series.map((s) => {
+      let min = Infinity, max = -Infinity, sum = 0, n = 0, first: number | null = null, lastV = 0
+      let st = 0, sv = 0, stt = 0, stv = 0
+      for (let i = 0; i < t.length; i++) {
+        const v = s.mean[i]
+        if (v == null) continue
+        if (first == null) first = v
+        lastV = v
+        min = Math.min(min, s.min[i] ?? v)
+        max = Math.max(max, s.max[i] ?? v)
+        sum += v
+        n++
+        const x = (t[i] - t[0]) / 60000
+        st += x
+        sv += v
+        stt += x * x
+        stv += x * v
+      }
+      if (!n || first == null) return null
+      const den = n * stt - st * st
+      return { min, max, mean: sum / n, first, last: lastV, slope: den > 0 ? (n * stv - st * sv) / den : 0 }
+    })
+  })
+
+  const resultSeries = $derived<ChartSeries[]>(
+    result
+      ? regions.slice(0, result.series.length).map((g, i) => ({
+          label: g.label,
+          color: g.color,
+          values: result!.series[i][valueKind],
+          lo: g.kind === 'rect' && valueKind === 'mean' ? result!.series[i].min : undefined,
+          hi: g.kind === 'rect' && valueKind === 'mean' ? result!.series[i].max : undefined,
+        }))
+      : [],
+  )
+  const chartMarkers = $derived<ChartMarker[]>(markers.map((m) => ({ t: m.time_ms, label: `${kindLabel[m.kind] ?? m.kind}: ${m.label}` })))
+  const overviewSeries = $derived<ChartSeries[]>(
+    timeline
+      ? [
+          { label: 'Max', color: '#e76624', values: timeline.max },
+          { label: 'Mittel', color: '#9c9c9c', values: timeline.mean },
+          { label: 'Min', color: '#338ced', values: timeline.min },
+        ]
+      : [],
+  )
+
+  function downloadCsv() {
+    if (!result || !meta) return
+    const csv = seriesCsv(result.time_ms, result.index, regions, result.series)
+    saveBlob(`isotherm-${meta.id}-verlauf.csv`, new Blob([csv], { type: 'text/csv' }))
+  }
+
+  // --- session management --------------------------------------------------------
+  let nameDraft = $state('')
+  let notesDraft = $state('')
+  $effect(() => {
+    nameDraft = meta?.name ?? ''
+    notesDraft = meta?.notes ?? ''
+  })
+  async function saveMeta() {
+    if (!meta) return
+    if (nameDraft === meta.name && notesDraft === meta.notes) return
+    try {
+      meta = { ...meta, ...(await api.updateSession(meta.id, { name: nameDraft, notes: notesDraft })) }
+      loadSessions()
+    } catch (e) {
+      loadError = (e as Error).message
+    }
+  }
+  async function remove() {
+    if (!meta) return
+    if (!confirm(`Messung „${meta.name}“ (${fmtBytes(meta.bytes)}) endgültig löschen?`)) return
+    try {
+      await api.deleteSession(meta.id)
+      meta = null
+      onselect(null)
+      loadSessions()
+      poll()
+    } catch (e) {
+      loadError = (e as Error).message
+    }
+  }
+  function snapshot() {
+    if (!renderer || !frame || !stats || !meta) return
+    snapshotPng(renderer, frame, stats, {
+      flip,
+      rotate,
+      regions: regionViews,
+      name: `isotherm-${meta.id}-bild-${cur}.png`,
+    })
+  }
+
+  // --- full screen ---------------------------------------------------------------
+  let viewEl = $state<HTMLElement>()
+  let fullscreen = $state(false)
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen()
+    else viewEl?.requestFullscreen?.().catch(() => {})
+  }
+  onMount(() => {
+    const h = () => (fullscreen = !!viewEl && document.fullscreenElement === viewEl)
+    document.addEventListener('fullscreenchange', h)
+    return () => document.removeEventListener('fullscreenchange', h)
+  })
+
+  function onKey(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement).tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !meta) return
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+    const n = e.shiftKey ? 25 : 1
+    if (e.key === ' ') {
+      e.preventDefault()
+      playing = !playing
+    } else if (e.key === 'ArrowRight') cur = Math.min(last, cur + n)
+    else if (e.key === 'ArrowLeft') cur = Math.max(0, cur - n)
+    else if (e.key === 'Home') cur = 0
+    else if (e.key === 'End') cur = last
+    else if (e.key === 'f' || e.key === 'F') toggleFullscreen()
+    else if (e.key === 'p' || e.key === 'P') snapshot()
+    else if (e.key === 'Escape') tool = null
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) removeRegion(selected)
+  }
+
+  const isRecording = $derived(!!meta && meta.id === recordingId)
+  const duration = $derived(meta ? (meta.ended_ms ?? Date.now()) - meta.started_ms : 0)
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="analysis" class:has-open={!!sessionId}>
+  <!-- Session list ------------------------------------------------------------>
+  <nav class="list">
+    <div class="list-head">
+      <input type="search" bind:value={filter} placeholder="Messungen durchsuchen …" />
+      <button class="ghost" onclick={loadSessions} title="Aktualisieren">↻</button>
+    </div>
+    <ul>
+      {#each shown as s (s.id)}
+        <li class:active={s.id === sessionId}>
+          <button onclick={() => onselect(s.id)}>
+            <b>{s.name}{#if s.id === recordingId}<span class="live-dot" title="Wird gerade aufgenommen"></span>{/if}</b>
+            <span>{fmtDate(s.started_ms)} · {s.ended_ms ? fmtDuration(s.ended_ms - s.started_ms) : s.id === recordingId ? 'läuft' : 'abgebrochen'}</span>
+            <span>{s.frames.toLocaleString('de-DE')} Bilder · {fmtBytes(s.bytes)}{s.markers ? ` · ${s.markers} Markierungen` : ''}</span>
+          </button>
+        </li>
+      {:else}
+        <li class="empty">{sessions.length ? 'Keine Treffer.' : 'Noch keine Messungen. Im Live-Tab „Messung starten“.'}</li>
+      {/each}
+    </ul>
+    <footer>
+      {sessions.length} Messungen · {fmtBytes(totalBytes)}
+      {#if server.status?.disk}<br />{fmtBytes(server.status.disk.free)} frei von {fmtBytes(server.status.disk.total)}{/if}
+      {#if listError}<p class="error">{listError}</p>{/if}
+    </footer>
+  </nav>
+
+  <!-- Detail -------------------------------------------------------------->
+  <div class="detail">
+    {#if !sessionId}
+      <div class="placeholder">Links eine Messung auswählen.</div>
+    {:else if loading && !meta}
+      <div class="placeholder">Lade Messung … (beim ersten Öffnen werden alle Bilder einmal gelesen)</div>
+    {:else if loadError && !meta}
+      <div class="placeholder error">{loadError}</div>
+    {:else if meta}
+      <div class="head">
+        <button class="ghost back" onclick={() => onselect(null)}>← Messungen</button>
+        <input class="title" bind:value={nameDraft} onblur={saveMeta} onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} />
+        <div class="actions">
+          <button onclick={() => saveUrl(api.downloadUrl(meta!.id), `isotherm-${meta!.id}.tar`)} title="Alle Rohdaten als .tar (für isotherm export oder Archiv)">⤓ Rohdaten</button>
+          <button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>Löschen</button>
+        </div>
+      </div>
+      <div class="facts">
+        <span>{fmtDate(meta.started_ms)}</span>
+        <span>{fmtDuration(duration)}</span>
+        <span>{frames.toLocaleString('de-DE')} Bilder{meta.record_every > 1 ? ` (jedes ${meta.record_every}.)` : ''}</span>
+        <span>{fmtBytes(meta.bytes)}</span>
+        {#if meta.flatfields?.length}<span>Halo-Korrektur aufgezeichnet</span>{/if}
+        {#if isRecording}<span class="warn">wird noch aufgenommen</span>{/if}
+      </div>
+
+      {#if frames === 0}
+        <div class="placeholder">Diese Messung enthält keine Bilder.</div>
+      {:else}
+        <section class="player" class:fs={fullscreen} bind:this={viewEl}>
+          <div class="toolbar">
+            <div class="seg">
+              <button class:active={tool === 'spot'} onclick={() => (tool = tool === 'spot' ? null : 'spot')} title="Messpunkt setzen">⊙ Punkt</button>
+              <button class:active={tool === 'rect'} onclick={() => (tool = tool === 'rect' ? null : 'rect')} title="Messfeld aufziehen">▭ Feld</button>
+            </div>
+            {#if tool}<span class="hint">{tool === 'spot' ? 'Ins Bild klicken' : 'Rechteck aufziehen'} · Esc</span>{/if}
+            <span class="grow"></span>
+            <select bind:value={palette} title="Farbpalette">
+              {#each palettes as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
+            </select>
+            <select bind:value={rangeMode} title="Farbbereich">
+              <option value="frame">Bereich je Bild</option>
+              <option value="session">Bereich fest (ganze Messung)</option>
+            </select>
+            <button onclick={snapshot} title="Bild als PNG (Taste P)">Foto</button>
+            <button onclick={toggleFullscreen} title="Vollbild (F)">{fullscreen ? '✕' : '⤢'}</button>
+          </div>
+          <div class="image">
+            <Viewer
+              {frame}
+              {stats}
+              {lo}
+              {hi}
+              {palette}
+              {smooth}
+              {flip}
+              {rotate}
+              {showSpots}
+              bind:renderer
+              regions={regionViews}
+              {selected}
+              {tool}
+              oncreate={addRegion}
+              onselect={(id) => (selected = id)}
+            />
+          </div>
+          <div class="transport">
+            <button onclick={() => (cur = Math.max(0, cur - 1))} title="Bild zurück (←, Umschalt: 1 s)">◀︎</button>
+            <button class="play" onclick={() => (playing = !playing)} title="Abspielen (Leertaste)">{playing ? '❚❚' : '▶'}</button>
+            <button onclick={() => (cur = Math.min(last, cur + 1))} title="Bild vor (→)">▶︎</button>
+            <select bind:value={speed} title="Geschwindigkeit">
+              {#each [0.25, 0.5, 1, 2, 5, 10, 30] as s (s)}<option value={s}>{s}×</option>{/each}
+            </select>
+            <input type="range" min="0" max={last} bind:value={cur} />
+            <span class="pos">
+              {fmtDuration(timeOf(cur) - meta.started_ms)} · {fmtTime(timeOf(cur))} · Bild {cur + 1}/{frames}
+            </span>
+          </div>
+          {#if stats}
+            <div class="readouts small">
+              <div><span>Max</span><b class="hot">{toC(stats.max.raw).toFixed(1)} °C</b></div>
+              <div><span>Mitte</span><b>{toC(stats.center.raw).toFixed(1)} °C</b></div>
+              <div><span>Min</span><b class="cold">{toC(stats.min.raw).toFixed(1)} °C</b></div>
+              <div><span>Mittel</span><b>{toC(stats.meanRaw).toFixed(1)} °C</b></div>
+            </div>
+          {/if}
+        </section>
+
+        <section class="card">
+          <h3>Gesamtverlauf <small>Min / Mittel / Max des ganzen Bildes · klicken zum Springen</small></h3>
+          {#if timeline}
+            <TimeChart
+              times={timeline.time_ms}
+              series={overviewSeries}
+              markers={chartMarkers}
+              cursor={timeOf(cur)}
+              range={[timeOf(from), timeOf(toIdx)]}
+              height={120}
+              onseek={seekTime}
+            />
+          {/if}
+        </section>
+
+        <section class="card">
+          <h3>Messpunkte und -felder</h3>
+          <div class="range-row">
+            <span>Auswertung von <b>{fmtDuration(timeOf(from) - meta.started_ms)}</b> bis <b>{fmtDuration(timeOf(toIdx) - meta.started_ms)}</b></span>
+            <button onclick={() => { from = cur; if (to != null && to < cur) to = null }}>Anfang = aktuelles Bild</button>
+            <button onclick={() => (to = cur > from ? cur : null)}>Ende = aktuelles Bild</button>
+            <button class="ghost" onclick={() => { from = 0; to = null }}>Ganze Messung</button>
+            <label class="check" title="Die mit der Messung aufgezeichnete Halo-Korrektur anwenden"><input type="checkbox" bind:checked={corrected} /> Halo-Korrektur</label>
+          </div>
+          {#if !regions.length}
+            <p class="hint">
+              Mit <b>⊙ Punkt</b> oder <b>▭ Feld</b> Stellen im Bild markieren. Punkte und Felder werden im Anfangsbild
+              der Auswertung gesetzt. <b>Folgen</b> verfolgt ein Objekt, das sich im Bild bewegt (Kamera in der Hand,
+              bewegtes Teil); feste Punkte bleiben an derselben Bildstelle.
+            </p>
+          {:else}
+            <div class="table-wrap"><table class="regions">
+              <thead>
+                <tr><th></th><th>Name</th><th>Art</th><th>Folgen</th><th>jetzt</th><th>Min</th><th>Mittel</th><th>Max</th><th>Anfang → Ende</th><th>Trend</th><th></th></tr>
+              </thead>
+              <tbody>
+                {#each regions as g, i (g.id)}
+                  {@const st = !stale ? regionStats[i] : null}
+                  {@const now = frame ? measure(frame, placedRegions[i]) : null}
+                  <tr class:sel={selected === g.id} onclick={() => (selected = g.id)}>
+                    <td><i class="swatch" style:background={g.color}></i></td>
+                    <td><input class="name" bind:value={regions[i].label} /></td>
+                    <td class="muted" title={describe(g)}>
+                      {#if g.kind === 'spot'}
+                        <select bind:value={regions[i].r}>
+                          <option value={0}>Punkt 1 px</option>
+                          <option value={1}>Punkt 3 px</option>
+                          <option value={2}>Punkt 5 px</option>
+                          <option value={4}>Punkt 9 px</option>
+                        </select>
+                      {:else}Feld {g.w}×{g.h}{/if}
+                    </td>
+                    <td><input type="checkbox" bind:checked={regions[i].follow} title="Objekt im Bild verfolgen" /></td>
+                    <td class="num">{now ? now.mean.toFixed(1) : '–'}</td>
+                    <td class="num">{st ? st.min.toFixed(1) : ''}</td>
+                    <td class="num">{st ? st.mean.toFixed(1) : ''}</td>
+                    <td class="num">{st ? st.max.toFixed(1) : ''}</td>
+                    <td class="num">{st ? `${st.first.toFixed(1)} → ${st.last.toFixed(1)} (${st.last - st.first >= 0 ? '+' : ''}${(st.last - st.first).toFixed(1)} K)` : ''}</td>
+                    <td class="num">{st ? `${st.slope >= 0 ? '+' : ''}${st.slope.toFixed(2)} K/min` : ''}</td>
+                    <td><button class="ghost x" onclick={(e) => { e.stopPropagation(); removeRegion(g.id) }} title="Entfernen">✕</button></td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table></div>
+            <div class="row">
+              <button class="primary narrow" onclick={runTrack} disabled={tracking}>
+                {tracking ? 'Werte aus …' : result && !stale ? 'Neu auswerten' : 'Auswerten'}
+              </button>
+              {#if stale}<span class="hint">Geändert – neu auswerten.</span>{/if}
+              <span class="grow"></span>
+              {#if result}
+                <select bind:value={valueKind}>
+                  <option value="mean">Mittelwert</option>
+                  <option value="max">Maximum</option>
+                  <option value="min">Minimum</option>
+                </select>
+                <button onclick={downloadCsv}>⤓ CSV</button>
+              {/if}
+            </div>
+            {#if trackError}<p class="error">{trackError}</p>{/if}
+            {#if result && result.time_ms.length}
+              <div class:dim={stale}>
+                <TimeChart
+                  times={result.time_ms}
+                  series={resultSeries}
+                  markers={chartMarkers}
+                  cursor={timeOf(cur)}
+                  height={220}
+                  onseek={seekTime}
+                />
+              </div>
+            {/if}
+          {/if}
+        </section>
+
+        <section class="card">
+          <h3>Notizen und Markierungen</h3>
+          <textarea bind:value={notesDraft} onblur={saveMeta} rows="2" placeholder="Notizen zur Messung …"></textarea>
+          {#if markers.length}
+            <ul class="markers">
+              {#each markers as m (m.time_ms)}
+                <li>
+                  <button class="link" onclick={() => seekTime(m.time_ms)}>
+                    <time>{fmtDuration(m.time_ms - meta.started_ms)}</time>
+                    <span class="kind {m.kind}">{kindLabel[m.kind] ?? m.kind}</span>
+                    {m.label}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <p class="hint">
+            Für Python/NumPy: <code>isotherm export {meta.id}</code> (auch mit den heruntergeladenen Rohdaten:
+            <code>isotherm export pfad/zum/ordner</code>).
+          </p>
+          {#if loadError}<p class="error">{loadError}</p>{/if}
+        </section>
+      {/if}
+    {/if}
+  </div>
+</div>
+
+<style>
+  .analysis {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 290px 1fr;
+    min-height: 0;
+  }
+  .list {
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .list-head {
+    display: flex;
+    gap: 6px;
+    padding: 10px;
+  }
+  .list ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .list li button {
+    all: unset;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+    padding: 8px 12px;
+    border-top: 1px solid var(--line);
+    cursor: pointer;
+  }
+  .list li button:hover {
+    background: rgb(255 255 255 / 0.03);
+  }
+  .list li.active button {
+    background: rgb(240 138 36 / 0.1);
+    box-shadow: inset 3px 0 var(--accent);
+  }
+  .list li span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .list li.empty {
+    padding: 12px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .live-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-left: 6px;
+    border-radius: 50%;
+    background: var(--red);
+    animation: blink 1s infinite;
+  }
+  .list footer {
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--line);
+  }
+  .detail {
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .placeholder {
+    margin: auto;
+    color: var(--muted);
+  }
+  .head {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .head .back {
+    display: none;
+  }
+  .title {
+    flex: 1;
+    font-size: 18px !important;
+    font-weight: 600;
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+  .title:hover,
+  .title:focus {
+    border-color: var(--line) !important;
+  }
+  .actions {
+    display: flex;
+    gap: 6px;
+  }
+  .actions .danger {
+    flex: none;
+  }
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: -6px;
+  }
+  .facts .warn {
+    color: #ff8f93;
+  }
+  .player {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .player .image {
+    height: min(58vh, 620px);
+    min-height: 240px;
+  }
+  .player.fs {
+    background: #000;
+    padding: 10px;
+  }
+  .player.fs .image {
+    height: auto;
+    flex: 1;
+  }
+  .toolbar select {
+    width: auto;
+  }
+  .transport {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .transport select {
+    width: auto;
+  }
+  .transport input[type='range'] {
+    flex: 1;
+    padding: 0;
+    accent-color: var(--accent);
+  }
+  .transport .play {
+    min-width: 40px;
+  }
+  .pos {
+    font: 12px var(--mono);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .readouts.small b {
+    font-size: 14px;
+  }
+  .card select {
+    width: auto;
+  }
+  .table-wrap {
+    overflow-x: auto;
+  }
+  .card {
+    grid-template-columns: minmax(0, 1fr);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: grid;
+    gap: 8px;
+  }
+  .card h3 {
+    margin: 0;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .card h3 small {
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 400;
+    color: var(--muted);
+    margin-left: 6px;
+  }
+  .range-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    font-size: 13px;
+  }
+  .range-row > span {
+    margin-right: 6px;
+  }
+  table.regions {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  table.regions th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 4px;
+  }
+  table.regions td {
+    border-top: 1px solid var(--line);
+    padding: 4px;
+  }
+  table.regions tr.sel td {
+    background: rgb(255 255 255 / 0.03);
+  }
+  table.regions .num {
+    font-family: var(--mono);
+    white-space: nowrap;
+  }
+  table.regions select {
+    width: auto;
+    padding: 2px 4px;
+    font-size: 12px;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+  .name {
+    padding: 3px 6px !important;
+    font-weight: 600;
+    min-width: 60px;
+  }
+  .x {
+    padding: 2px 7px;
+  }
+  button.narrow {
+    width: auto;
+  }
+  .dim {
+    opacity: 0.45;
+  }
+  .markers button.link {
+    flex-direction: row;
+    display: block;
+    padding: 2px 0;
+  }
+  code {
+    font: 12px var(--mono);
+    color: var(--accent);
+  }
+  @media (max-width: 820px) {
+    .analysis {
+      grid-template-columns: 1fr;
+    }
+    .analysis.has-open .list {
+      display: none;
+    }
+    .analysis:not(.has-open) .detail {
+      display: none;
+    }
+    .head .back {
+      display: inline-block;
+    }
+    .head {
+      flex-wrap: wrap;
+    }
+    table.regions th:nth-child(n + 9),
+    table.regions td:nth-child(n + 9):not(:last-child) {
+      display: none;
+    }
+    .pos {
+      display: none;
+    }
+    .player .image {
+      height: calc((100vw - 28px - 64px) * 0.75);
+      min-height: 0;
+    }
+  }
+</style>

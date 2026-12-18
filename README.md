@@ -1,59 +1,141 @@
 # Isotherm
 
-Live-Wärmebild im Browser für 256×192-UVC-Wärmebildkameras (USB-ID `0bda:5830`),
-mit Aufzeichnung von Messungen und Halo-Korrektur.
+Wärmebild für 256×192-UVC-Wärmebildkameras (USB-ID `0bda:5830`): live ansehen,
+Messungen aufnehmen und auswerten – im Browser, als Desktop-App, als
+Android-App. Dazu ein **Wärmespiel**: Bewegungsspiele für Kinder und
+Erwachsene vor der Kamera, bedient nur mit der warmen Hand.
 
-- **Live-Ansicht**: Rohdaten (1/64 K) werden unverändert an den Browser
-  gestreamt und dort per WebGL eingefärbt. Paletten, Auto-/fester Bereich,
-  Min/Max/Mitte, Temperatur unter dem Mauszeiger, Foto als PNG.
-- **Messung**: kontinuierliche, verlustfreie Aufzeichnung aller Rohdaten
-  plus Markierungen (Ort, Markierung, Foto) mit Zeitstempel.
-- **Halo-Korrektur**: Flat-Field-Kalibrierung auf eine gleichmäßige Fläche,
-  live abgezogen; Aufnahmen bleiben roh, die Kalibrierung wird mitgespeichert.
-- **Export** nach NumPy/CSV für die Analyse.
+| | |
+|---|---|
+| **Mess-App** | Live-Bild mit Paletten, Min/Max, Messpunkten und Vollbild · verlustfreie Aufnahme aller Rohdaten mit Markierungen · Auswertung mit Zeitverlauf, Messpunkten/-feldern, Objektverfolgung, CSV · Halo-Korrektur |
+| **Wärmespiel** | 5 Minispiele, 1 oder 2 Spieler, Bedienung über „Wärme-Knöpfe“ – Kamera aufstellen, fertig |
+| **Plattformen** | Linux x86_64, Raspberry Pi (arm64, armv7), Android 8+ |
 
-## Aufbau
+## Installieren
 
-```
-crates/isotherm-core    Frame-Dekodierung, Temperaturen, Flat-Field, Aufnahmeformat (keine Abhängigkeiten zu Hardware)
-crates/isotherm-server  Binary `isotherm`: V4L2-Erfassung, HTTP/WebSocket-Server, Export
-web/                    Svelte + WebGL-Oberfläche
-```
+### Android (mit Obtainium)
 
-## Bauen und starten
+Die App wird bei jedem Release automatisch gebaut und auf GitHub veröffentlicht.
+[Obtainium](https://github.com/ImranR98/Obtainium) installiert sie von dort und
+hält sie aktuell.
 
-Am einfachsten mit `make` (zeigt alle Befehle). `make run` installiert fehlende
-Pakete, baut alles und startet; `make demo` geht ohne Kamera. Weitere:
-`make clip`, `make replay`, `make sessions`, `make export SESSION=<id>`,
-`make test`, `make static` (Paket für andere x86_64-Rechner), `make pi`.
+1. **Obtainium** installieren (von [F-Droid](https://f-droid.org/packages/dev.imranr.obtainium.fdroid/)
+   oder den [Obtainium-Releases](https://github.com/ImranR98/Obtainium/releases)).
+2. In Obtainium **„App hinzufügen“** antippen und als URL
+   `https://github.com/tna76874/isotherm` eintragen
+   (oder auf dem Handy diesen Link öffnen: `obtainium://add/https://github.com/tna76874/isotherm`).
+3. **„Hinzufügen“**, dann **„Installieren“**. Beim ersten Mal fragt Android, ob
+   Obtainium Apps installieren darf – erlauben.
+4. Updates: Obtainium prüft regelmäßig auf neue Releases und meldet sie; ein
+   Tipp auf „Aktualisieren“ genügt.
 
-Von Hand:
+Kamera anschließen: mit einem **USB-C-OTG-Adapter** einstecken. Android fragt
+„Isotherm öffnen, wenn die Kamera angeschlossen ist?“ – **„Immer“** ankreuzen,
+dann entfällt die Frage künftig. Die App startet einen kleinen Server auf dem
+Handy und zeigt dieselbe Oberfläche wie am PC. Aufnahmen laufen auch bei
+ausgeschaltetem Bildschirm weiter (Hinweis in der Benachrichtigungsleiste,
+dort auch „Beenden“). Messungen liegen unter
+`Android/data/io.github.tna76874.isotherm/files/data`; Rohdaten, CSV und Fotos
+landen über die Download-Knöpfe in `Download/Isotherm`.
+
+> Optional: In Obtainium unter *Einstellungen* ein GitHub-Token eintragen, falls
+> viele Apps von GitHub geprüft werden (GitHub begrenzt anonyme Abfragen).
+
+### Linux (PC, Laptop, Raspberry Pi)
+
+Aus den [Releases](https://github.com/tna76874/isotherm/releases) das passende Paket laden:
+
+| Rechner | Paket |
+|---|---|
+| PC/Laptop (Intel/AMD) | `isotherm-…-linux-x86_64.tar.gz` |
+| Raspberry Pi 4/5, 64-bit-System | `isotherm-…-linux-arm64.tar.gz` |
+| Raspberry Pi, 32-bit-System | `isotherm-…-linux-armv7.tar.gz` |
 
 ```sh
-npm --prefix web ci && npm --prefix web run build
-cargo build --release
-./target/release/isotherm                 # erste passende /dev/video*, Port 8080
-./target/release/isotherm -d /dev/video0  # bestimmtes Gerät
-./target/release/isotherm --demo          # ohne Kamera, synthetische Bilder
-./target/release/isotherm --replay data/sessions/<id>   # Messung abspielen
-./target/release/isotherm --replay clip.yuyv            # Rohmitschnitt abspielen
+tar xzf isotherm-*-linux-*.tar.gz && cd isotherm-*/
+./install.sh            # für den eigenen Benutzer (~/.local)
+./install.sh --system   # alternativ für alle, inkl. Kamera-Zugriffsregel (sudo)
 ```
 
-Dann `http://<rechner>:8080` öffnen. Daten liegen unter `./data` (`--data`).
-
-Für einen Rechner mit älterer glibc (z. B. Raspberry Pi OS, ältere Ubuntu):
-statisch bauen mit `cargo build --release --target x86_64-unknown-linux-musl`
-bzw. `aarch64-unknown-linux-gnu` für den Pi.
-
-Entwicklung der Oberfläche mit Hot-Reload: Server starten, dann
-`npm --prefix web run dev` (leitet `/api` und `/ws` an Port 8080 weiter).
-
-Einen Rohmitschnitt der Kamera zum Testen erzeugen:
+Danach im Startmenü: **Isotherm** (Messen, eigenes Fenster) und **Wärmespiel**
+(Vollbild). Das Programm ist eine einzige Datei ohne Abhängigkeiten; als
+Fenster wird Chromium/Chrome (bevorzugt) oder Firefox benutzt, sonst der
+Standardbrowser. Ohne Installation geht auch:
 
 ```sh
-v4l2-ctl -d /dev/video0 --set-fmt-video=width=256,height=384,pixelformat=YUYV \
-  --stream-mmap --stream-count=75 --stream-to=clip.yuyv
+./isotherm app      # Mess-App im eigenen Fenster
+./isotherm game     # Wärmespiel im Vollbild
+./isotherm          # nur Server (Port 8080), z. B. auf dem Pi; Zugriff vom Handy/Tablet im WLAN
 ```
+
+Kein Zugriff auf die Kamera? Benutzer zur Gruppe `video` hinzufügen oder
+`./install.sh --system` (installiert `60-isotherm.rules`). Daten der Desktop-App:
+`~/.local/share/isotherm`.
+
+Windows und macOS: noch nicht. Die Kamera liefert Rohdaten in einem Format, das
+die Kameraschnittstellen dieser Systeme umrechnen würden; dafür bräuchte es
+einen eigenen USB-Treiberweg.
+
+## Mess-App
+
+**Live:** Palette, Auto-/fester Bereich, Min/Max, Temperatur unter dem Zeiger.
+**⤢ Vollbild** (Taste `F` oder Doppelklick ins Bild): Bild füllt den
+Bildschirm, Werte schweben darüber.
+
+**Messpunkte:** Mit **⊙ Punkt** ins Bild klicken oder mit **▭ Feld** ein
+Rechteck aufziehen. Die Temperatur (Punkt: Mittel über 1–9 px, Feld: Min/
+Mittel/Max) läuft als Kurve unter dem Bild mit (letzte 1–30 Minuten, CSV-Export).
+Beim Start einer Messung werden die Punkte in die Auswertung übernommen.
+
+**Messung:** zeichnet *alle* Rohbilder verlustfrei auf (25, 5 oder 1 Bild/s),
+dazu Orte, Markierungen (`M`) und Fotos (`P`).
+
+**Auswertung** (Reiter oben):
+- Liste aller Messungen mit Suche, Größe, freiem Speicher; umbenennen, Notizen,
+  löschen, Rohdaten als `.tar` herunterladen.
+- Abspielen mit Zeitleiste (Min/Mittel/Max des ganzen Bildes, Markierungen),
+  Einzelbild vor/zurück (`←`/`→`, mit Umschalt 1 s), Geschwindigkeit 0,25–30×.
+- Messpunkte und -felder setzen, **Auswerten**: Temperaturverlauf über die ganze
+  Messung (oder einen Ausschnitt: „Anfang/Ende = aktuelles Bild“) mit Min,
+  Mittel, Max, Anfang → Ende und Trend in K/min; Klick ins Diagramm springt
+  zum Bild; CSV für Tabellenkalkulationen.
+- **Folgen:** Bewegt sich das Objekt im Bild (Kamera in der Hand, bewegtes
+  Teil), verfolgt der Punkt es anhand seines Wärmemusters. Feste Punkte bleiben
+  an derselben Bildstelle. Gesetzt wird im Anfangsbild der Auswertung.
+- Punkte, Felder und Bereich werden mit der Messung gespeichert (`analysis.json`).
+
+**Halo-Korrektur:** siehe unten.
+
+## Wärmespiel
+
+**Aufbau:** Kamera auf Brust- bis Kopfhöhe, 3–4 m vor einer freien Fläche,
+Bildschirm oder Beamer daneben. Spieler stehen vor der Kamera und sehen sich
+gespiegelt. Am besten ein Hintergrund ohne Heizkörper und ohne Sonne.
+
+Beim Start bittet das Spiel kurz alle aus dem Bild, um den leeren Raum zu
+lernen. Danach: **Hand in einen bunten Knopf halten, bis er voll ist** – so
+wird alles bedient, ganz ohne Tastatur. Stehen zwei Personen links und rechts,
+wird es ein Duell mit geteiltem Bild.
+
+| Spiel | |
+|---|---|
+| ❄️ Schneeflocken | Flocken mit dem warmen Körper schmelzen, goldene Sterne geben extra Punkte, Pinguine verschonen |
+| 🤸 Figuren | Eine Figur erscheint – mit dem Körper ausfüllen (Stern, Flamingo, Teekanne …) |
+| 💃 Stopptanz | Tanzen, solange Musik läuft; bei STOPP zur Statue erstarren |
+| 🦒 Riesig & Winzig | So groß wie eine Giraffe, so klein wie eine Maus – aber im Bild bleiben |
+| 🔥 Heiße Hände | Hände reiben, dann in den Kasten halten: die wärmste Hand gewinnt |
+
+„Große Show“ spielt alle fünf hintereinander (rund 4 Minuten) mit
+Siegerehrung und Bestenliste. Punkte gehen nie unter null.
+
+**Betreiber-Tasten** (für Aufbau und Notfälle, `H` zeigt sie):
+`Leertaste` Start/Weiter · `Esc` Menü · `F` Vollbild · `B` Hintergrund neu
+lernen · `D` Körpererkennung einblenden · `+`/`−` Empfindlichkeit · `S`
+Spiegeln · `R` Bild 180° drehen · `1`/`2` Spielerzahl erzwingen · `M` Ton ·
+`V` Sprachansage.
+
+Erkennt das Spiel Personen schlecht: `D` drücken. Grüne Flächen = erkannter
+Körper. Zu viel Grün im leeren Raum → `+` oder `B`; Personen kaum grün → `−`.
 
 ## Halo-Korrektur
 
@@ -74,7 +156,76 @@ unplausibel starker Korrektur (> 5 K, meist ein warmes Objekt im Bild).
 Grenzen: Es ist eine Offset-Korrektur (Ein-Punkt). Sie wirkt am besten nahe
 der Kalibriertemperatur; der Halo driftet mit der Eigentemperatur der Kamera,
 deshalb bei größeren Änderungen neu kalibrieren. Sie verschiebt das Bild relativ
-zum Median, nicht die absolute Temperatur.
+zum Median, nicht die absolute Temperatur. Aufnahmen bleiben roh; die
+Kalibrierung wird mitgespeichert und in der Auswertung angewendet (abschaltbar).
+
+## Entwickeln und selbst bauen
+
+```
+crates/isotherm-core     Dekodierung, Temperaturen, Flat-Field, Aufnahmeformat, Messregionen/Tracking
+crates/isotherm-server   Programm `isotherm`: V4L2- und USB-Erfassung, HTTP/WebSocket, Auswertung, Export
+crates/isotherm-android  JNI-Brücke: derselbe Server in der Android-App
+web/                     Svelte + WebGL: Mess-App (src/lib) und Wärmespiel (src/game)
+android/                 Android-Hülle (Kotlin): USB-Zugriff, Dienst, WebView
+packaging/               Startmenü-Einträge, udev-Regel, Installationsskript, Android-Schlüssel
+.github/workflows/       CI und Release (APK + Linux-Pakete)
+```
+
+`make` zeigt alle Befehle. Die wichtigsten:
+
+```sh
+make run         # Server mit Kamera, http://localhost:8080
+make demo        # ohne Kamera
+make app         # Desktop-Fenster        make game / make game-demo   # Wärmespiel
+make usb         # Kamera direkt per USB lesen – derselbe Weg wie in der Android-App
+make test        # alle Tests
+make install     # in ~/.local installieren
+make static      # statisches Paket x86_64      make pi   # Raspberry Pi (arm64)
+make android     # APK lokal (braucht Android-SDK/NDK, cargo-ndk, gradle)
+```
+
+Die Oberfläche wird beim Bauen ins Programm eingebettet (Feature `embed`).
+Mit `--web <ordner>` wird stattdessen ein Ordner ausgeliefert, mit `--ui game`
+das Spiel. Oberfläche mit Hot-Reload: Server starten, dann
+`npm --prefix web run dev` (bzw. `dev:game`).
+
+Einen Rohmitschnitt der Kamera zum Testen erzeugen: `make clip`, abspielen mit
+`make replay CLIP=clip.yuyv`.
+
+## Releases und GitHub einrichten
+
+Ein Release entsteht durch einen Versions-Tag:
+
+```sh
+make release VERSION=v0.2.0      # = git tag -a v0.2.0 && git push origin v0.2.0
+```
+
+Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für
+drei Architekturen und die signierte APK und hängt alles an ein GitHub-Release
+an – dort holt Obtainium die App. Alternativ von Hand unter *Actions → Release
+→ Run workflow* mit einer Versionsnummer.
+
+**Einmalig auf GitHub einzurichten:**
+
+1. **Signierschlüssel für Android** erzeugen – nur ein einziges Mal, dann gut
+   aufbewahren. Mit einem anderen Schlüssel lassen sich installierte Apps
+   nicht mehr aktualisieren:
+   ```sh
+   make keystore     # legt ~/.config/isotherm/isotherm-release.jks an und zeigt die Werte
+   ```
+2. Unter *Settings → Secrets and variables → Actions → New repository secret*
+   vier Secrets anlegen (die Werte gibt `make keystore` aus, inklusive fertiger
+   `gh secret set`-Befehle):
+   `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+   `ANDROID_KEY_PASSWORD`.
+3. Actions müssen erlaubt sein (*Settings → Actions → General*; bei eigenen
+   Repos Standard). Die Schreibrechte für Releases holt sich der Workflow
+   selbst (`permissions: contents: write`).
+4. Das Repo sollte öffentlich sein, damit Obtainium ohne Zugangsdaten an die
+   Releases kommt.
+
+Die CI (`ci.yml`) prüft jeden Push auf `main`: Web-Oberfläche, Rust-Tests und
+dass die Android-Bibliothek kompiliert.
 
 ## Daten
 
@@ -86,6 +237,8 @@ data/
     frames.isr                        alle Rohbilder, verlustfrei komprimiert
     markers.jsonl                     eine Markierung pro Zeile (time_ms, seq, kind, label, note)
     flatfield-<seq>.bin               Kalibrierung, gültig ab Bild <seq>
+    analysis.json                     Messpunkte/-felder und Bereich der Auswertung
+    index.bin                         Bildindex für die Auswertung (Cache, wird neu erzeugt)
 ```
 
 Temperatur: `°C = raw / 64 − 273.15`. Speicherbedarf mit echten Daten etwa
@@ -96,7 +249,7 @@ und in `dropped` gezählt; das Livebild läuft weiter.
 Formatdetails: `crates/isotherm-core/src/record.rs` (Aufnahme),
 `flatfield.rs` (Kalibrierung), `lib.rs` (`wire`, WebSocket-Paket).
 
-## Export und Analyse
+## Export für Python
 
 ```sh
 isotherm export <session-id oder -pfad> [--celsius] [--no-flatfield] [--every N] [-o DIR]
@@ -108,6 +261,8 @@ Schreibt nach `<session>/export/`:
   Halo-Korrektur angewendet
 - `frames.csv`: pro Bild Zeit, Min/Max/Mittel/Mitte und Lage von Min/Max
 - `markers.csv`: Markierungen mit `frame_index` in `frames.npy`
+
+Funktioniert auch mit einem heruntergeladenen und entpackten `.tar` vom Handy.
 
 ```python
 import numpy as np, pandas as pd
@@ -123,12 +278,21 @@ for _, m in marks.iterrows():
 | Methode | Pfad | |
 |---|---|---|
 | GET | `/ws` | WebSocket, ein Binärpaket `ISO1` pro Bild |
-| GET | `/api/status` | Kamera, Korrektur, laufende Messung |
+| GET | `/api/status` | Kamera, Korrektur, laufende Messung, freier Speicher |
 | POST | `/api/calibrate` | `{frames, radius}`, wartet bis fertig, liefert Bericht |
 | POST/DELETE | `/api/correction` | `{enabled}` / Kalibrierung löschen |
 | POST | `/api/session/start` | `{name, notes, every}` |
 | POST | `/api/session/marker` | `{label, kind, note}` |
 | POST | `/api/session/stop` | |
-| GET | `/api/sessions`, `/api/sessions/{id}` | Liste / Metadaten + Markierungen |
+| GET | `/api/sessions` | Liste |
+| GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes}` / löschen |
+| GET | `/api/sessions/{id}/timeline?max=1500` | Min/Mittel/Max über die Zeit |
+| GET | `/api/sessions/{id}/frames/{i}[?raw=1]` | Einzelbild als `ISO1`-Paket |
+| POST | `/api/sessions/{id}/track` | `{rois:[{kind,x,y,r,w,h,follow}], from, to, max_samples, corrected}` |
+| GET/PUT | `/api/sessions/{id}/analysis` | gespeicherte Auswertung |
+| GET | `/api/sessions/{id}/download` | alle Dateien als `.tar` |
 
-Tastatur in der Oberfläche: `M` Markierung, `P` Foto.
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE). Mitgelieferte Schriften (Nunito, Noto Color
+Emoji): SIL Open Font License.

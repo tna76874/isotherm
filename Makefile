@@ -20,12 +20,15 @@ BIN        := target/release/isotherm
 STATIC_BIN := target/x86_64-unknown-linux-musl/release/isotherm
 PI_BIN     := target/aarch64-unknown-linux-gnu/release/isotherm
 WEB_STAMP  := web/dist/index.html
+GAME_STAMP := web/dist-game/index.html
+FEATURES   := --features isotherm-server/embed
+VERSION    ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 
 RUST_SRC := Cargo.toml Cargo.lock $(shell find crates -name '*.rs' -o -name Cargo.toml 2>/dev/null)
 WEB_SRC  := web/package.json web/index.html web/vite.config.ts \
             $(shell find web/src web/public -type f 2>/dev/null)
 
-SERVE_ARGS := --listen $(LISTEN) --data $(DATA) --web web/dist
+SERVE_ARGS := --listen $(LISTEN) --data $(DATA)
 ifneq ($(DEVICE),)
 SERVE_ARGS += --device $(DEVICE)
 endif
@@ -48,7 +51,8 @@ endef
 .PHONY: help
 help: ## Diese Übersicht
 	@printf "$(B)Isotherm$(N) – Wärmebildkamera im Browser\n\n"
-	@printf "$(B)Schnellstart:$(N)  make run      dann http://localhost:$(PORT) öffnen\n\n"
+	@printf "$(B)Schnellstart:$(N)  make run      dann http://localhost:$(PORT) öffnen\n"
+	@printf "              make app      als Fenster    ·   make game   Wärmespiel im Vollbild\n\n"
 	@awk 'BEGIN{FS=":.*## "} /^[a-z][a-z-]*:.*## /{printf "  $(G)make %-10s$(N) %s\n",$$1,$$2}' $(MAKEFILE_LIST)
 	@printf "\n$(B)Optionen:$(N) PORT=$(PORT)  DEVICE=/dev/videoN  DATA=$(DATA)  CLIP=$(CLIP)  SESSION=<id>\n"
 	@printf "Beispiele: make run DEVICE=/dev/video2   make export SESSION=2026-12-18_153012_test\n"
@@ -74,13 +78,19 @@ $(WEB_STAMP): web/node_modules/.package-lock.json $(WEB_SRC)
 	cd web && npm run build
 	@touch $@
 
-$(BIN): $(RUST_SRC) | check-tools
+$(GAME_STAMP): web/node_modules/.package-lock.json $(WEB_SRC)
+	@printf "$(Y)→ Baue Spiel …$(N)\n"
+	cd web && npm run build:game
+	@touch $@
+
+# The web UI is built into the binary, so it depends on both builds.
+$(BIN): $(RUST_SRC) $(WEB_STAMP) $(GAME_STAMP) | check-tools
 	@printf "$(Y)→ Baue Server …$(N)\n"
-	cargo build --release
+	cargo build --release $(FEATURES)
 	@touch $@
 
 .PHONY: build
-build: $(WEB_STAMP) $(BIN) ## Oberfläche und Server bauen
+build: $(BIN) ## Oberfläche, Spiel und Server bauen (eine Datei: target/release/isotherm)
 	@printf "$(G)✓ Gebaut:$(N) $(BIN)\n"
 
 # ---- Starten ---------------------------------------------------------------
@@ -98,6 +108,23 @@ run: build ## Mit der Kamera starten
 demo: build ## Ohne Kamera starten (künstliche Bilder)
 	@printf "$(G)→ Öffne http://localhost:$(PORT)$(N)   (Beenden mit Strg+C)\n"
 	$(BIN) $(SERVE_ARGS) --demo
+
+.PHONY: app
+app: build ## Als Desktop-App im eigenen Fenster starten
+	$(BIN) app $(if $(DEVICE),--device $(DEVICE))
+
+.PHONY: game
+game: build ## Das Wärmespiel im Vollbild starten (Kiosk)
+	$(BIN) game $(if $(DEVICE),--device $(DEVICE))
+
+.PHONY: game-demo
+game-demo: build ## Wärmespiel ohne Kamera ausprobieren
+	$(BIN) game --demo
+
+.PHONY: usb
+usb: build ## Kamera direkt per USB lesen (wie die Android-App) – zum Testen
+	@printf "$(G)→ Öffne http://localhost:$(PORT)$(N)   (braucht Schreibrecht auf /dev/bus/usb, siehe packaging/linux/60-isotherm.rules)\n"
+	$(BIN) $(SERVE_ARGS) --usb
 
 .PHONY: replay
 replay: build ## Mitschnitt (CLIP=datei.yuyv) oder Messung (SESSION=id) abspielen
@@ -144,8 +171,8 @@ export: $(BIN) ## Messung nach NumPy/CSV exportieren (SESSION=id, CELSIUS=1)
 
 # ---- Qualität --------------------------------------------------------------
 .PHONY: test
-test: setup ## Alle Tests und Prüfungen
-	cargo test --quiet
+test: setup $(WEB_STAMP) $(GAME_STAMP) ## Alle Tests und Prüfungen
+	cargo test --quiet $(FEATURES)
 	cd web && npm run check
 	@printf "$(G)✓ Alle Tests bestanden.$(N)\n"
 
@@ -154,35 +181,64 @@ fmt: ## Code formatieren
 	cargo fmt
 
 # ---- Für andere Rechner ----------------------------------------------------
+.PHONY: install
+install: build ## Für diesen Benutzer installieren (Startmenü: Isotherm, Wärmespiel)
+	@$(MAKE) _package BINARY=$(BIN) NAME=isotherm-local
+	cd dist/isotherm-local && ./install.sh
+
 .PHONY: static
-static: $(WEB_STAMP) ## Statisches Binary für beliebige x86_64-Linux-Rechner
+static: $(WEB_STAMP) $(GAME_STAMP) ## Statisches Paket für beliebige x86_64-Linux-Rechner
 	@rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-musl || { \
 	  printf "$(Y)→ Installiere Rust-Ziel x86_64-unknown-linux-musl …$(N)\n"; \
 	  rustup target add x86_64-unknown-linux-musl; }
-	cargo build --release --target x86_64-unknown-linux-musl
-	@$(MAKE) _package BINARY=$(STATIC_BIN) NAME=isotherm-x86_64
+	cargo build --release --target x86_64-unknown-linux-musl -p isotherm-server $(FEATURES:isotherm-server/%=%)
+	@$(MAKE) _package BINARY=$(STATIC_BIN) NAME=isotherm-$(VERSION)-linux-x86_64
 
 .PHONY: pi
-pi: $(WEB_STAMP) ## Binary für Raspberry Pi (64 bit)
+pi: $(WEB_STAMP) $(GAME_STAMP) ## Paket für Raspberry Pi (64 bit)
 	@command -v aarch64-linux-gnu-gcc >/dev/null || { \
 	  printf "$(R)Fehler:$(N) Cross-Linker fehlt. Installieren mit:\n  sudo apt install gcc-aarch64-linux-gnu\n" >&2; exit 1; }
 	@rustup target list --installed 2>/dev/null | grep -q aarch64-unknown-linux-gnu || rustup target add aarch64-unknown-linux-gnu
 	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-	  cargo build --release --target aarch64-unknown-linux-gnu
-	@$(MAKE) _package BINARY=$(PI_BIN) NAME=isotherm-pi
+	  cargo build --release --target aarch64-unknown-linux-gnu -p isotherm-server $(FEATURES:isotherm-server/%=%)
+	@$(MAKE) _package BINARY=$(PI_BIN) NAME=isotherm-$(VERSION)-linux-arm64
 
 .PHONY: _package
 _package:
 	rm -rf dist/$(NAME) && mkdir -p dist/$(NAME)
 	cp $(BINARY) dist/$(NAME)/isotherm
-	cp -r web/dist dist/$(NAME)/web
+	cp packaging/linux/* LICENSE README.md dist/$(NAME)/
 	tar -C dist -czf dist/$(NAME).tar.gz $(NAME)
 	@printf "$(G)✓ Paket:$(N) dist/$(NAME).tar.gz\n"
-	@printf "  Auf dem Zielrechner: tar xzf $(NAME).tar.gz && cd $(NAME) && ./isotherm --web web\n"
+	@printf "  Auf dem Zielrechner: tar xzf $(NAME).tar.gz && cd $(NAME) && ./install.sh\n"
+
+# ---- Android ---------------------------------------------------------------
+ANDROID_ABIS ?= arm64-v8a armeabi-v7a x86_64
+
+.PHONY: android
+android: $(WEB_STAMP) ## Android-APK bauen (braucht ANDROID_HOME, NDK, cargo-ndk, gradle)
+	@test -n "$${ANDROID_HOME:-}" || { printf "$(R)Fehler:$(N) ANDROID_HOME ist nicht gesetzt (Android-SDK).\n" >&2; exit 1; }
+	$(call need,cargo-ndk,Installieren: cargo install cargo-ndk)
+	$(call need,gradle,Gradle 8.11+ installieren oder die GitHub-Pipeline nutzen.)
+	cargo ndk $(foreach a,$(ANDROID_ABIS),-t $(a)) -P 26 -o android/app/src/main/jniLibs build --release -p isotherm-android
+	cd android && ISOTHERM_VERSION=$(VERSION) gradle --no-daemon assembleRelease
+	@printf "$(G)✓ APK:$(N) android/app/build/outputs/apk/release/app-release.apk\n"
+	@test -n "$${ISOTHERM_KEYSTORE:-}" || printf "$(Y)Hinweis:$(N) ohne ISOTHERM_KEYSTORE mit dem Debug-Schlüssel signiert (nicht über Releases aktualisierbar).\n"
+
+.PHONY: keystore
+keystore: ## Android-Signierschlüssel einmalig erzeugen (für GitHub-Secrets)
+	packaging/android/make-keystore.sh
+
+.PHONY: release
+release: ## Release taggen und pushen: make release VERSION=v0.2.0 (baut alles auf GitHub)
+	@case "$(VERSION)" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) VERSION=v1.2.3 angeben.\n" >&2; exit 1;; esac
+	git tag -a $(VERSION) -m "Isotherm $(VERSION)"
+	git push origin $(VERSION)
+	@printf "$(G)✓ Tag $(VERSION) gepusht.$(N) Die Pipeline baut jetzt APK und Linux-Pakete:\n  https://github.com/tna76874/isotherm/actions\n"
 
 # ---- Aufräumen -------------------------------------------------------------
 .PHONY: clean
 clean: ## Build-Ergebnisse löschen (Messungen bleiben erhalten)
 	cargo clean
-	rm -rf web/dist dist
+	rm -rf web/dist web/dist-game dist android/app/build android/app/src/main/jniLibs
 	@printf "$(G)✓ Aufgeräumt.$(N) Messungen in $(DATA)/ wurden nicht angerührt.\n"

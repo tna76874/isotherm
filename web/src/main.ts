@@ -1,9 +1,10 @@
-import { mount } from 'svelte'
+import { mount, type Component } from 'svelte'
 import './app.css'
-import App from './App.svelte'
 
-const app = mount(App, {
-  target: document.getElementById('app')!,
-})
+// `vite build --mode game` builds the game instead of the measuring app; the
+// other branch is removed from that bundle.
+const target = document.getElementById('app')!
+const load: Promise<{ default: Component }> =
+  import.meta.env.MODE === 'game' ? import('./game/Game.svelte') : import('./App.svelte')
 
-export default app
+export default load.then((m) => mount(m.default, { target }))

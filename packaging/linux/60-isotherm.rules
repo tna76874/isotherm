@@ -1,0 +1,4 @@
+# Isotherm: access to 256x192 UVC thermal cameras (0bda:5830) for all logged-in users.
+# V4L2 (/dev/videoN) and direct USB (isotherm --usb).
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="5830", TAG+="uaccess", MODE="0664", GROUP="plugdev"
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="5830", TAG+="uaccess"
