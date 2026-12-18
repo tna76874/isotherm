@@ -104,7 +104,11 @@ impl Shared {
 
     pub fn camera(&self) -> Camera {
         let s = self.status.lock().unwrap();
-        Camera { device: s.device.clone(), card: s.card.clone(), bus: s.bus.clone() }
+        Camera {
+            device: s.device.clone(),
+            card: s.card.clone(),
+            bus: s.bus.clone(),
+        }
     }
 
     fn set_status(&self, f: impl FnOnce(&mut Status)) {
@@ -113,7 +117,10 @@ impl Shared {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 struct Counter {
@@ -124,7 +131,11 @@ struct Counter {
 
 impl Counter {
     fn new() -> Self {
-        Self { seq: 0, window_start: Instant::now(), window_frames: 0 }
+        Self {
+            seq: 0,
+            window_start: Instant::now(),
+            window_frames: 0,
+        }
     }
 
     fn publish(&mut self, shared: &Shared, raw: &ThermalFrame) {
@@ -133,7 +144,9 @@ impl Counter {
         let t = now_ms();
         let shown = shared.pipeline.lock().unwrap().process(raw, self.seq, t);
         // Nobody listening is fine; the frame is simply dropped.
-        let _ = shared.frames.send(Arc::new(wire::encode(&shown, self.seq, t)));
+        let _ = shared
+            .frames
+            .send(Arc::new(wire::encode(&shown, self.seq, t)));
         let elapsed = self.window_start.elapsed();
         let fps = if elapsed >= Duration::from_secs(1) {
             let fps = self.window_frames as f32 / elapsed.as_secs_f32();
@@ -185,14 +198,19 @@ fn run_demo(shared: &Shared) {
 /// Loops over a raw UVC dump (`v4l2-ctl --stream-to`, concatenated frames) at 25 fps.
 fn run_raw_dump(path: &std::path::Path, shared: &Shared) {
     let frames: Vec<ThermalFrame> = match std::fs::read(path) {
-        Ok(b) => b.chunks_exact(isotherm_core::UVC_FRAME_BYTES).filter_map(|c| ThermalFrame::from_uvc(c).ok()).collect(),
+        Ok(b) => b
+            .chunks_exact(isotherm_core::UVC_FRAME_BYTES)
+            .filter_map(|c| ThermalFrame::from_uvc(c).ok())
+            .collect(),
         Err(e) => {
             shared.set_status(|s| s.error = Some(format!("{}: {e}", path.display())));
             return;
         }
     };
     if frames.is_empty() {
-        shared.set_status(|s| s.error = Some(format!("{}: no complete 256x384 frame", path.display())));
+        shared.set_status(|s| {
+            s.error = Some(format!("{}: no complete 256x384 frame", path.display()))
+        });
         return;
     }
     shared.set_status(|s| {
@@ -256,7 +274,11 @@ fn candidates(source: &Source) -> Vec<PathBuf> {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("video")))
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("video"))
+                })
                 .collect();
             v.sort_by_key(|p| {
                 p.file_name()
@@ -296,14 +318,24 @@ fn run_camera(source: Source, shared: &Shared) {
                     last_error = e.clone();
                 }
                 shared.set_status(|s| {
-                    *s = Status { frames: s.frames, error: Some(e), ..Default::default() };
+                    *s = Status {
+                        frames: s.frames,
+                        error: Some(e),
+                        ..Default::default()
+                    };
                 });
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
         };
         last_error.clear();
-        tracing::info!("streaming from {} ({}, {}, driver {})", path.display(), dev.info.card, dev.info.bus, dev.info.driver);
+        tracing::info!(
+            "streaming from {} ({}, {}, driver {})",
+            path.display(),
+            dev.info.card,
+            dev.info.bus,
+            dev.info.driver
+        );
         shared.set_status(|s| {
             s.connected = true;
             s.device = Some(path.display().to_string());
@@ -333,7 +365,11 @@ fn run_camera(source: Source, shared: &Shared) {
         tracing::warn!("camera stream ended: {err}");
         drop(dev);
         shared.set_status(|s| {
-            *s = Status { frames: s.frames, error: Some(err), ..Default::default() };
+            *s = Status {
+                frames: s.frames,
+                error: Some(err),
+                ..Default::default()
+            };
         });
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -358,14 +394,33 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
             UsbFrom::Path(p) => {
                 let path = p.clone().or_else(|| uvc::find_device(USB_VID, USB_PID));
                 let Some(path) = path else {
-                    shared.set_status(|s| *s = Status { frames: s.frames, error: Some("camera 0bda:5830 not found".into()), ..Default::default() });
+                    shared.set_status(|s| {
+                        *s = Status {
+                            frames: s.frames,
+                            error: Some("camera 0bda:5830 not found".into()),
+                            ..Default::default()
+                        }
+                    });
                     std::thread::sleep(Duration::from_secs(2));
                     continue;
                 };
-                match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                {
                     Ok(f) => (f.into(), path.display().to_string()),
                     Err(e) => {
-                        shared.set_status(|s| *s = Status { frames: s.frames, error: Some(format!("{}: {e} (udev rule installed?)", path.display())), ..Default::default() });
+                        shared.set_status(|s| {
+                            *s = Status {
+                                frames: s.frames,
+                                error: Some(format!(
+                                    "{}: {e} (udev rule installed?)",
+                                    path.display()
+                                )),
+                                ..Default::default()
+                            }
+                        });
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }
@@ -376,10 +431,19 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
                 while s.0.is_none() || s.1 == seen_gen {
                     if s.0.is_none() {
                         drop(s);
-                        shared.set_status(|st| *st = Status { frames: st.frames, error: Some("Kamera anstecken und Zugriff erlauben".into()), ..Default::default() });
+                        shared.set_status(|st| {
+                            *st = Status {
+                                frames: st.frames,
+                                error: Some("Kamera anstecken und Zugriff erlauben".into()),
+                                ..Default::default()
+                            }
+                        });
                         s = usb_slot::SLOT.lock().unwrap();
                     }
-                    s = usb_slot::CHANGED.wait_timeout(s, Duration::from_secs(1)).unwrap().0;
+                    s = usb_slot::CHANGED
+                        .wait_timeout(s, Duration::from_secs(1))
+                        .unwrap()
+                        .0;
                 }
                 seen_gen = s.1;
                 match s.0.as_ref().map(|f| f.try_clone()) {
@@ -393,7 +457,13 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("USB camera: {e}");
-                shared.set_status(|s| *s = Status { frames: s.frames, error: Some(format!("USB: {e}")), ..Default::default() });
+                shared.set_status(|s| {
+                    *s = Status {
+                        frames: s.frames,
+                        error: Some(format!("USB: {e}")),
+                        ..Default::default()
+                    }
+                });
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
@@ -419,7 +489,13 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
             Err(e) => e.to_string(),
         };
         tracing::warn!("USB stream ended: {err}");
-        shared.set_status(|s| *s = Status { frames: s.frames, error: Some(err), ..Default::default() });
+        shared.set_status(|s| {
+            *s = Status {
+                frames: s.frames,
+                error: Some(err),
+                ..Default::default()
+            }
+        });
         std::thread::sleep(Duration::from_millis(500));
         if let UsbFrom::Slot = from {
             // Retry with the same descriptor (e.g. after a hiccup) unless it was revoked.

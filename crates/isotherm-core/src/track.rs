@@ -27,8 +27,17 @@ impl Shape {
 
     fn moved(&self, dx: f32, dy: f32) -> Shape {
         match *self {
-            Shape::Spot { x, y, r } => Shape::Spot { x: x + dx, y: y + dy, r },
-            Shape::Rect { x, y, w, h } => Shape::Rect { x: x + dx, y: y + dy, w, h },
+            Shape::Spot { x, y, r } => Shape::Spot {
+                x: x + dx,
+                y: y + dy,
+                r,
+            },
+            Shape::Rect { x, y, w, h } => Shape::Rect {
+                x: x + dx,
+                y: y + dy,
+                w,
+                h,
+            },
         }
     }
 
@@ -39,7 +48,10 @@ impl Shape {
                 let e = (r.ceil() as i32 + 3).max(5);
                 (e, e)
             }
-            Shape::Rect { w, h, .. } => (((w / 2.0).ceil() as i32).max(4), ((h / 2.0).ceil() as i32).max(4)),
+            Shape::Rect { w, h, .. } => (
+                ((w / 2.0).ceil() as i32).max(4),
+                ((h / 2.0).ceil() as i32).max(4),
+            ),
         }
     }
 }
@@ -137,8 +149,14 @@ impl Follower {
             .flat_map(|dy| (-ex..=ex).step_by(sx).map(move |dx| (dx, dy)))
             .collect();
         let (cx, cy) = shape.center();
-        let mut f = Self { template: Vec::new(), scratch: vec![0.0; offsets.len()], offsets };
-        f.template = f.patch(frame, cx.round() as i32, cy.round() as i32).to_vec();
+        let mut f = Self {
+            template: Vec::new(),
+            scratch: vec![0.0; offsets.len()],
+            offsets,
+        };
+        f.template = f
+            .patch(frame, cx.round() as i32, cy.round() as i32)
+            .to_vec();
         f
     }
 
@@ -161,7 +179,11 @@ impl Follower {
             mean += *v;
         }
         mean /= self.scratch.len() as f32;
-        self.scratch.iter().zip(&self.template).map(|(v, t)| (v - mean - t).powi(2)).sum()
+        self.scratch
+            .iter()
+            .zip(&self.template)
+            .map(|(v, t)| (v - mean - t).powi(2))
+            .sum()
     }
 
     /// Finds the best position near `(cx, cy)`; returns the new centre.
@@ -185,7 +207,10 @@ impl Follower {
                 }
             }
         }
-        let (nx, ny) = (best.0.clamp(0, frame.width as i32 - 1), best.1.clamp(0, frame.height as i32 - 1));
+        let (nx, ny) = (
+            best.0.clamp(0, frame.width as i32 - 1),
+            best.1.clamp(0, frame.height as i32 - 1),
+        );
         self.patch(frame, nx, ny);
         for (t, v) in self.template.iter_mut().zip(&self.scratch) {
             *t += (v - *t) * ADAPT;
@@ -203,7 +228,11 @@ pub struct Region {
 
 impl Region {
     pub fn new(shape: Shape, follow: bool) -> Self {
-        Self { shape, follower: None, pending_follow: follow }
+        Self {
+            shape,
+            follower: None,
+            pending_follow: follow,
+        }
     }
 
     /// Measures the region in the next frame (moving it first if it follows).
@@ -239,49 +268,120 @@ mod tests {
                 raw[y * WIDTH + x] = celsius_to_raw(t + (x - bx) as f32 * 0.3);
             }
         }
-        ThermalFrame { width: WIDTH, height: HEIGHT, raw }
+        ThermalFrame {
+            width: WIDTH,
+            height: HEIGHT,
+            raw,
+        }
     }
 
     #[test]
     fn spot_and_rect_statistics() {
         let f = scene(100, 50, 40.0);
-        let s = measure(&f, &Shape::Spot { x: 100.0, y: 50.0, r: 0.0 }).unwrap();
+        let s = measure(
+            &f,
+            &Shape::Spot {
+                x: 100.0,
+                y: 50.0,
+                r: 0.0,
+            },
+        )
+        .unwrap();
         assert!((s.mean - 40.0).abs() < 0.02);
-        let r = measure(&f, &Shape::Rect { x: 95.0, y: 45.0, w: 20.0, h: 20.0 }).unwrap();
+        let r = measure(
+            &f,
+            &Shape::Rect {
+                x: 95.0,
+                y: 45.0,
+                w: 20.0,
+                h: 20.0,
+            },
+        )
+        .unwrap();
         assert!((r.min - 20.0).abs() < 0.02);
         assert!((r.max - 42.4).abs() < 0.02);
-        assert!(measure(&f, &Shape::Spot { x: -50.0, y: -50.0, r: 2.0 }).is_none());
+        assert!(measure(
+            &f,
+            &Shape::Spot {
+                x: -50.0,
+                y: -50.0,
+                r: 2.0
+            }
+        )
+        .is_none());
     }
 
     #[test]
     fn flat_surface_does_not_wander() {
-        let flat = ThermalFrame { width: WIDTH, height: HEIGHT, raw: vec![celsius_to_raw(20.0); WIDTH * HEIGHT] };
-        let mut reg = Region::new(Shape::Spot { x: 50.0, y: 50.0, r: 1.0 }, true);
+        let flat = ThermalFrame {
+            width: WIDTH,
+            height: HEIGHT,
+            raw: vec![celsius_to_raw(20.0); WIDTH * HEIGHT],
+        };
+        let mut reg = Region::new(
+            Shape::Spot {
+                x: 50.0,
+                y: 50.0,
+                r: 1.0,
+            },
+            true,
+        );
         for _ in 0..10 {
             reg.step(&flat);
         }
-        assert_eq!(reg.shape(), Shape::Spot { x: 50.0, y: 50.0, r: 1.0 });
+        assert_eq!(
+            reg.shape(),
+            Shape::Spot {
+                x: 50.0,
+                y: 50.0,
+                r: 1.0
+            }
+        );
     }
 
     #[test]
     fn fixed_region_stays() {
-        let mut reg = Region::new(Shape::Spot { x: 104.0, y: 54.0, r: 1.0 }, false);
+        let mut reg = Region::new(
+            Shape::Spot {
+                x: 104.0,
+                y: 54.0,
+                r: 1.0,
+            },
+            false,
+        );
         reg.step(&scene(100, 50, 40.0));
         let s = reg.step(&scene(110, 50, 40.0)).unwrap();
         assert_eq!((s.x, s.y), (104.0, 54.0));
-        assert!((s.mean - 20.0).abs() < 0.02, "object moved away, spot sees background");
+        assert!(
+            (s.mean - 20.0).abs() < 0.02,
+            "object moved away, spot sees background"
+        );
     }
 
     #[test]
     fn follows_moving_object_while_it_warms() {
-        let mut reg = Region::new(Shape::Spot { x: 104.0, y: 54.0, r: 1.0 }, true);
+        let mut reg = Region::new(
+            Shape::Spot {
+                x: 104.0,
+                y: 54.0,
+                r: 1.0,
+            },
+            true,
+        );
         let first = reg.step(&scene(100, 50, 40.0)).unwrap();
         let mut last = first;
         for i in 1..=20 {
             // Moves 3 px right and 1 px down per frame and warms by 0.5 K per frame.
-            last = reg.step(&scene(100 + 3 * i, 50 + i, 40.0 + 0.5 * i as f32)).unwrap();
+            last = reg
+                .step(&scene(100 + 3 * i, 50 + i, 40.0 + 0.5 * i as f32))
+                .unwrap();
         }
         assert_eq!((last.x, last.y), (164.0, 74.0));
-        assert!((last.mean - (first.mean + 10.0)).abs() < 0.05, "{} vs {}", last.mean, first.mean);
+        assert!(
+            (last.mean - (first.mean + 10.0)).abs() < 0.05,
+            "{} vs {}",
+            last.mean,
+            first.mean
+        );
     }
 }

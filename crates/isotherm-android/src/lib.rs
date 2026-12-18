@@ -26,7 +26,11 @@ mod logcat {
 
     #[link(name = "log")]
     extern "C" {
-        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+        fn __android_log_write(
+            prio: i32,
+            tag: *const std::ffi::c_char,
+            text: *const std::ffi::c_char,
+        ) -> i32;
     }
 
     pub struct Logcat;
@@ -67,10 +71,16 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
     if stop.is_some() {
         return 0;
     }
-    let Some(data) = string(&mut env, &data_dir) else { return -1 };
+    let Some(data) = string(&mut env, &data_dir) else {
+        return -1;
+    };
     let addr = SocketAddr::from(([127, 0, 0, 1], port as u16));
 
-    let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             tracing::error!("runtime: {e}");
@@ -84,13 +94,22 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
             return -1;
         }
     };
-    let bound = listener.local_addr().map(|a| a.port() as jint).unwrap_or(-1);
+    let bound = listener
+        .local_addr()
+        .map(|a| a.port() as jint)
+        .unwrap_or(-1);
     let (tx, rx) = oneshot::channel();
     *stop = Some(tx);
     std::thread::Builder::new()
         .name("isotherm-server".into())
         .spawn(move || {
-            let opts = Options { source: Source::UsbFd, listen: addr, web: None, ui: Ui::App, data: PathBuf::from(data) };
+            let opts = Options {
+                source: Source::UsbFd,
+                listen: addr,
+                web: None,
+                ui: Ui::App,
+                data: PathBuf::from(data),
+            };
             if let Err(e) = rt.block_on(serve(opts, listener, async {
                 let _ = rx.await;
             })) {
@@ -112,7 +131,11 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_stop(_env: JNIEnv
 
 /// Hands over the camera's file descriptor (from `UsbDeviceConnection.getFileDescriptor()`).
 #[no_mangle]
-pub extern "system" fn Java_io_github_tna76874_isotherm_Native_attachUsb(_env: JNIEnv, _class: JClass, fd: jint) -> jboolean {
+pub extern "system" fn Java_io_github_tna76874_isotherm_Native_attachUsb(
+    _env: JNIEnv,
+    _class: JClass,
+    fd: jint,
+) -> jboolean {
     match usb_attach(fd) {
         Ok(()) => JNI_TRUE,
         Err(e) => {
@@ -123,6 +146,9 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_attachUsb(_env: J
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_tna76874_isotherm_Native_detachUsb(_env: JNIEnv, _class: JClass) {
+pub extern "system" fn Java_io_github_tna76874_isotherm_Native_detachUsb(
+    _env: JNIEnv,
+    _class: JClass,
+) {
     usb_detach();
 }

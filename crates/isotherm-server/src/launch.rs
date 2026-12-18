@@ -19,7 +19,9 @@ const CHROMIUMS: &[&str] = &[
 
 fn which(name: &str) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
 }
 
 /// A browser window we started and can wait for, or `None` if the system
@@ -29,14 +31,32 @@ pub fn open(url: &str, ui: Ui, profile: &Path) -> std::io::Result<Option<Child>>
     if let Some(bin) = CHROMIUMS.iter().find_map(|b| which(b)) {
         let mut cmd = Command::new(bin);
         cmd.arg(format!("--user-data-dir={}", profile.display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-features=Translate"])
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-features=Translate",
+            ])
             .arg("--autoplay-policy=no-user-gesture-required");
         match ui {
-            Ui::App => cmd.arg(format!("--app={url}")).arg("--window-size=1400,900"),
-            Ui::Game => cmd.args(["--kiosk", "--noerrdialogs", "--disable-infobars", "--disable-pinch", "--overscroll-history-navigation=0"]).arg(url),
+            Ui::App => cmd
+                .arg(format!("--app={url}"))
+                .arg("--window-size=1400,900"),
+            Ui::Game => cmd
+                .args([
+                    "--kiosk",
+                    "--noerrdialogs",
+                    "--disable-infobars",
+                    "--disable-pinch",
+                    "--overscroll-history-navigation=0",
+                ])
+                .arg(url),
         };
         tracing::info!("opening {url} in {}", cmd.get_program().to_string_lossy());
-        return cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(Some);
+        return cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Some);
     }
     if let Some(ff) = which("firefox") {
         let mut cmd = Command::new(ff);
@@ -46,10 +66,18 @@ pub fn open(url: &str, ui: Ui, profile: &Path) -> std::io::Result<Option<Child>>
         }
         cmd.arg(url);
         tracing::info!("opening {url} in Firefox");
-        return cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(Some);
+        return cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Some);
     }
     tracing::info!("opening {url} in the default browser");
-    Command::new("xdg-open").arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    Command::new("xdg-open")
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(None)
 }
 

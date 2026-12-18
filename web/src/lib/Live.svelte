@@ -305,6 +305,12 @@
         oncreate={addRegion}
         onselect={(id) => (selected = id)}
       />
+      {#if status && !status.camera.connected}
+        <div class="nocam">
+          <b>Keine Kamera</b>
+          {#if status.camera.error}<code>{status.camera.error}</code>{/if}
+        </div>
+      {/if}
     </div>
     {#if stats}
       <div class="readouts">
@@ -532,6 +538,28 @@
   .image {
     flex: 1;
     min-height: 0;
+    position: relative;
+  }
+  .nocam {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    max-width: min(90%, 520px);
+    padding: 14px 18px;
+    border-radius: 8px;
+    background: rgba(15, 17, 20, 0.88);
+    border: 1px solid #3a3f47;
+    display: grid;
+    gap: 6px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .nocam code {
+    font-size: 13px;
+    color: #f0b37e;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
   .livechart {
     flex: none;

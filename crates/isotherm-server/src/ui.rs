@@ -38,7 +38,9 @@ pub fn attach(router: Router<Shared>, ui: Ui, web: Option<PathBuf>) -> Router<Sh
     if !dir.join("index.html").exists() {
         tracing::warn!("no web UI at {} (run `make build`)", dir.display());
     }
-    router.fallback_service(ServeDir::new(&dir).not_found_service(ServeFile::new(dir.join("index.html"))))
+    router.fallback_service(
+        ServeDir::new(&dir).not_found_service(ServeFile::new(dir.join("index.html"))),
+    )
 }
 
 #[cfg(any(feature = "embed-app", feature = "embed-game"))]
@@ -85,7 +87,18 @@ mod embedded {
         };
         let mime = mime_guess::from_path(path).first_or_octet_stream();
         // Hashed asset names never change; index.html must not be cached.
-        let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
-        ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], file.data).into_response()
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        (
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+            file.data,
+        )
+            .into_response()
     }
 }

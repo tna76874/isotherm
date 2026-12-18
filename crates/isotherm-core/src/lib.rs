@@ -26,7 +26,9 @@ pub fn raw_to_celsius(raw: u16) -> f32 {
 /// Converts degrees Celsius to the nearest raw sensor value.
 #[inline]
 pub fn celsius_to_raw(c: f32) -> u16 {
-    ((c + 273.15) * RAW_PER_KELVIN).round().clamp(0.0, u16::MAX as f32) as u16
+    ((c + 273.15) * RAW_PER_KELVIN)
+        .round()
+        .clamp(0.0, u16::MAX as f32) as u16
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,14 +61,21 @@ impl ThermalFrame {
     /// Extracts the thermal half of a full 256x384 YUYV UVC frame.
     pub fn from_uvc(buf: &[u8]) -> Result<Self, DecodeError> {
         if buf.len() != UVC_FRAME_BYTES {
-            return Err(DecodeError::WrongSize { expected: UVC_FRAME_BYTES, got: buf.len() });
+            return Err(DecodeError::WrongSize {
+                expected: UVC_FRAME_BYTES,
+                got: buf.len(),
+            });
         }
         let half = &buf[UVC_FRAME_BYTES / 2..];
         let raw = half
             .chunks_exact(2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect();
-        Ok(Self { width: WIDTH, height: HEIGHT, raw })
+        Ok(Self {
+            width: WIDTH,
+            height: HEIGHT,
+            raw,
+        })
     }
 
     /// Raw value at `(x, y)`.
@@ -125,12 +134,20 @@ impl Stats {
             }
             sum += v as u64;
         }
-        let spot = |(raw, i): (u16, usize)| Spot { x: (i % w) as u16, y: (i / w) as u16, raw };
+        let spot = |(raw, i): (u16, usize)| Spot {
+            x: (i % w) as u16,
+            y: (i / w) as u16,
+            raw,
+        };
         let (cx, cy) = (frame.width / 2, frame.height / 2);
         Stats {
             min: spot(min),
             max: spot(max),
-            center: Spot { x: cx as u16, y: cy as u16, raw: frame.get(cx, cy) },
+            center: Spot {
+                x: cx as u16,
+                y: cy as u16,
+                raw: frame.get(cx, cy),
+            },
             mean_raw: sum as f32 / frame.raw.len().max(1) as f32,
         }
     }
@@ -188,7 +205,10 @@ pub mod wire {
         if body.len() != width * height * 2 {
             return None;
         }
-        let raw = body.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let raw = body
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
         Some((ThermalFrame { width, height, raw }, seq, time_ms))
     }
 }
@@ -213,7 +233,11 @@ pub mod synth {
                 raw.push(celsius_to_raw(gradient + blob + noise));
             }
         }
-        ThermalFrame { width: WIDTH, height: HEIGHT, raw }
+        ThermalFrame {
+            width: WIDTH,
+            height: HEIGHT,
+            raw,
+        }
     }
 }
 
@@ -261,9 +285,30 @@ mod tests {
             _ => 19000,
         });
         let s = ThermalFrame::from_uvc(&buf).unwrap().stats();
-        assert_eq!(s.max, Spot { x: 10, y: 20, raw: 30000 });
-        assert_eq!(s.min, Spot { x: 200, y: 100, raw: 100 });
-        assert_eq!(s.center, Spot { x: 128, y: 96, raw: 19000 });
+        assert_eq!(
+            s.max,
+            Spot {
+                x: 10,
+                y: 20,
+                raw: 30000
+            }
+        );
+        assert_eq!(
+            s.min,
+            Spot {
+                x: 200,
+                y: 100,
+                raw: 100
+            }
+        );
+        assert_eq!(
+            s.center,
+            Spot {
+                x: 128,
+                y: 96,
+                raw: 19000
+            }
+        );
     }
 
     #[test]

@@ -61,15 +61,25 @@ impl<W: Write> Writer<W> {
         inner.write_all(&(height as u16).to_le_bytes())?;
         inner.write_all(&CODEC_DELTA_PLANES_LZ4.to_le_bytes())?;
         inner.write_all(&0u32.to_le_bytes())?;
-        Ok(Self { inner, width, height, frames: 0, bytes: 16 })
+        Ok(Self {
+            inner,
+            width,
+            height,
+            frames: 0,
+            bytes: 16,
+        })
     }
 
     pub fn write(&mut self, frame: &ThermalFrame, seq: u32, time_ms: u64) -> io::Result<()> {
         if frame.width != self.width || frame.height != self.height {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame size changed"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "frame size changed",
+            ));
         }
         let payload = encode_payload(&frame.raw);
-        self.inner.write_all(&(payload.len() as u32).to_le_bytes())?;
+        self.inner
+            .write_all(&(payload.len() as u32).to_le_bytes())?;
         self.inner.write_all(&seq.to_le_bytes())?;
         self.inner.write_all(&time_ms.to_le_bytes())?;
         self.inner.write_all(&payload)?;
@@ -105,11 +115,17 @@ impl<R: Read> Reader<R> {
         let mut h = [0u8; 16];
         inner.read_exact(&mut h)?;
         if &h[0..4] != MAGIC {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "not an Isotherm recording"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not an Isotherm recording",
+            ));
         }
         let codec = u32::from_le_bytes(h[8..12].try_into().unwrap());
         if codec != CODEC_DELTA_PLANES_LZ4 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown codec {codec}")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown codec {codec}"),
+            ));
         }
         Ok(Self {
             inner,
@@ -134,8 +150,15 @@ impl RawRecord {
 
     pub fn decode(&self, width: usize, height: usize) -> io::Result<Record> {
         match decode_payload(&self.payload, width * height) {
-            Some(raw) => Ok(Record { seq: self.seq, time_ms: self.time_ms, frame: ThermalFrame { width, height, raw } }),
-            None => Err(io::Error::new(io::ErrorKind::InvalidData, format!("corrupt frame {}", self.seq))),
+            Some(raw) => Ok(Record {
+                seq: self.seq,
+                time_ms: self.time_ms,
+                frame: ThermalFrame { width, height, raw },
+            }),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt frame {}", self.seq),
+            )),
         }
     }
 }
@@ -151,13 +174,20 @@ pub fn read_raw<R: Read>(r: &mut R) -> io::Result<Option<RawRecord>> {
     }
     let len = u32::from_le_bytes(h[0..4].try_into().unwrap()) as usize;
     if len > 4 << 20 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "implausible record length"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "implausible record length",
+        ));
     }
     let seq = u32::from_le_bytes(h[4..8].try_into().unwrap());
     let time_ms = u64::from_le_bytes(h[8..16].try_into().unwrap());
     let mut payload = vec![0u8; len];
     match r.read_exact(&mut payload) {
-        Ok(()) => Ok(Some(RawRecord { seq, time_ms, payload })),
+        Ok(()) => Ok(Some(RawRecord {
+            seq,
+            time_ms,
+            payload,
+        })),
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
         Err(e) => Err(e),
     }
@@ -192,7 +222,10 @@ mod tests {
         }
         let per_frame = w.bytes as f32 / 5.0;
         let buf = w.into_inner();
-        assert!(per_frame < (crate::WIDTH * crate::HEIGHT * 2) as f32 * 0.6, "{per_frame} B/frame");
+        assert!(
+            per_frame < (crate::WIDTH * crate::HEIGHT * 2) as f32 * 0.6,
+            "{per_frame} B/frame"
+        );
 
         let r = Reader::new(buf.as_slice()).unwrap();
         let back: Vec<_> = r.map(Result::unwrap).collect();

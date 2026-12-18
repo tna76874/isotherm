@@ -40,7 +40,8 @@ pub struct ExportArgs {
 const NPY_HEADER: usize = 128;
 
 fn npy_header(dtype: &str, n: usize, h: usize, w: usize) -> Vec<u8> {
-    let dict = format!("{{'descr': '{dtype}', 'fortran_order': False, 'shape': ({n}, {h}, {w}), }}");
+    let dict =
+        format!("{{'descr': '{dtype}', 'fortran_order': False, 'shape': ({n}, {h}, {w}), }}");
     let mut out = b"\x93NUMPY\x01\x00".to_vec();
     let len = NPY_HEADER - 10;
     out.extend_from_slice(&(len as u16).to_le_bytes());
@@ -65,7 +66,8 @@ pub fn run(args: ExportArgs) -> Result<()> {
     } else {
         session::sessions_dir(&args.data).join(&args.session)
     };
-    let meta = session::read_meta(&dir).with_context(|| format!("no session at {}", dir.display()))?;
+    let meta =
+        session::read_meta(&dir).with_context(|| format!("no session at {}", dir.display()))?;
     let markers = session::read_markers(&dir)?;
     let out = args.out.clone().unwrap_or_else(|| dir.join("export"));
     std::fs::create_dir_all(&out)?;
@@ -74,7 +76,8 @@ pub fn run(args: ExportArgs) -> Result<()> {
     if !args.no_flatfield {
         for r in &meta.flatfields {
             let b = std::fs::read(dir.join(&r.file))?;
-            let ff = FlatField::from_bytes(&b).with_context(|| format!("bad flat-field {}", r.file))?;
+            let ff =
+                FlatField::from_bytes(&b).with_context(|| format!("bad flat-field {}", r.file))?;
             flatfields.push((r.from_seq, ff));
         }
         flatfields.sort_by_key(|(s, _)| *s);
@@ -87,7 +90,10 @@ pub fn run(args: ExportArgs) -> Result<()> {
     let mut npy = BufWriter::new(File::create(out.join("frames.npy"))?);
     npy.write_all(&npy_header(dtype, 0, h, w))?;
     let mut csv = BufWriter::new(File::create(out.join("frames.csv"))?);
-    writeln!(csv, "index,seq,time_ms,time,min_c,max_c,mean_c,center_c,min_x,min_y,max_x,max_y")?;
+    writeln!(
+        csv,
+        "index,seq,time_ms,time,min_c,max_c,mean_c,center_c,min_x,min_y,max_x,max_y"
+    )?;
 
     let every = args.every.max(1);
     let mut seqs: Vec<u32> = Vec::new();
@@ -96,7 +102,11 @@ pub fn run(args: ExportArgs) -> Result<()> {
         if i % every != 0 {
             continue;
         }
-        let ff = flatfields.iter().rev().find(|(from, _)| *from <= rec.seq).map(|(_, f)| f);
+        let ff = flatfields
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= rec.seq)
+            .map(|(_, f)| f);
         let frame: ThermalFrame = match ff {
             Some(ff) => ff.apply(&rec.frame),
             None => rec.frame,
@@ -161,12 +171,19 @@ pub fn run(args: ExportArgs) -> Result<()> {
         "exported {n} frames ({}x{}, {}) and {} markers to {}",
         w,
         h,
-        if args.celsius { "°C float32" } else { "raw uint16" },
+        if args.celsius {
+            "°C float32"
+        } else {
+            "raw uint16"
+        },
         markers.len(),
         out.display()
     );
     if !flatfields.is_empty() {
-        println!("flat-field correction applied ({} calibration(s))", flatfields.len());
+        println!(
+            "flat-field correction applied ({} calibration(s))",
+            flatfields.len()
+        );
     }
     Ok(())
 }

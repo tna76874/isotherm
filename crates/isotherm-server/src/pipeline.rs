@@ -44,9 +44,14 @@ pub struct CorrectionStatus {
 impl Pipeline {
     pub fn new(data_dir: &Path) -> Self {
         let flatfield_path = data_dir.join("flatfield.bin");
-        let flatfield = std::fs::read(&flatfield_path).ok().and_then(|b| FlatField::from_bytes(&b));
+        let flatfield = std::fs::read(&flatfield_path)
+            .ok()
+            .and_then(|b| FlatField::from_bytes(&b));
         if flatfield.is_some() {
-            tracing::info!("loaded flat-field correction from {}", flatfield_path.display());
+            tracing::info!(
+                "loaded flat-field correction from {}",
+                flatfield_path.display()
+            );
         }
         Self {
             flatfield_path,
@@ -82,7 +87,13 @@ impl Pipeline {
         }
     }
 
-    fn finish_calibration(&mut self, acc: Accumulator, radius: usize, time_ms: u64, seq: u32) -> Result<Report, String> {
+    fn finish_calibration(
+        &mut self,
+        acc: Accumulator,
+        radius: usize,
+        time_ms: u64,
+        seq: u32,
+    ) -> Result<Report, String> {
         let (ff, report) = acc.finish(radius, time_ms).ok_or("no frames")?;
         let bytes = ff.to_bytes();
         if let Some(dir) = self.flatfield_path.parent() {

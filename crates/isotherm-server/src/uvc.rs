@@ -75,7 +75,8 @@ const USBDEVFS_CONTROL: libc::c_ulong = ioc(READ | WRITE, 0, std::mem::size_of::
 const USBDEVFS_SETINTERFACE: libc::c_ulong = ioc(READ, 4, std::mem::size_of::<SetInterface>());
 const USBDEVFS_SUBMITURB: libc::c_ulong = ioc(READ, 10, std::mem::size_of::<Urb>());
 const USBDEVFS_DISCARDURB: libc::c_ulong = ioc(NONE, 11, 0);
-const USBDEVFS_REAPURBNDELAY: libc::c_ulong = ioc(WRITE, 13, std::mem::size_of::<*mut libc::c_void>());
+const USBDEVFS_REAPURBNDELAY: libc::c_ulong =
+    ioc(WRITE, 13, std::mem::size_of::<*mut libc::c_void>());
 const USBDEVFS_CLAIMINTERFACE: libc::c_ulong = ioc(READ, 15, std::mem::size_of::<libc::c_uint>());
 const USBDEVFS_RELEASEINTERFACE: libc::c_ulong = ioc(READ, 16, std::mem::size_of::<libc::c_uint>());
 const USBDEVFS_IOCTL: libc::c_ulong = ioc(READ | WRITE, 18, std::mem::size_of::<UsbIoctl>());
@@ -151,15 +152,27 @@ pub fn find_format(desc: &[u8], width: u16, height: u16) -> Option<StreamFormat>
             4 if len >= 9 => {
                 cur_iface = Some((d[2], d[3], d[5], d[6]));
                 if d[5] == CC_VIDEO && d[6] == SC_VIDEOSTREAMING {
-                    alts.push((d[2], AltSetting { alt: d[3], endpoint: None }));
+                    alts.push((
+                        d[2],
+                        AltSetting {
+                            alt: d[3],
+                            endpoint: None,
+                        },
+                    ));
                 }
             }
             5 if len >= 7 => {
-                if let (Some((n, _, CC_VIDEO, SC_VIDEOSTREAMING)), Some(last)) = (cur_iface, alts.last_mut()) {
+                if let (Some((n, _, CC_VIDEO, SC_VIDEOSTREAMING)), Some(last)) =
+                    (cur_iface, alts.last_mut())
+                {
                     if last.0 == n && d[2] & 0x80 != 0 {
                         let mps = u16::from_le_bytes([d[4], d[5]]) as u32;
                         let size = (mps & 0x7ff) * (1 + ((mps >> 11) & 3));
-                        last.1.endpoint = Some(Endpoint { address: d[2], kind: d[3] & 3, packet_size: size });
+                        last.1.endpoint = Some(Endpoint {
+                            address: d[2],
+                            kind: d[3] & 3,
+                            packet_size: size,
+                        });
                     }
                 }
             }
@@ -181,7 +194,9 @@ pub fn find_format(desc: &[u8], width: u16, height: u16) -> Option<StreamFormat>
                                     frame_index: d[3],
                                     width: w,
                                     height: h,
-                                    default_interval: u32::from_le_bytes([d[21], d[22], d[23], d[24]]),
+                                    default_interval: u32::from_le_bytes([
+                                        d[21], d[22], d[23], d[24],
+                                    ]),
                                     alts: Vec::new(),
                                     uvc_version: 0,
                                 });
@@ -196,7 +211,11 @@ pub fn find_format(desc: &[u8], width: u16, height: u16) -> Option<StreamFormat>
         i += len;
     }
     let mut f = found?;
-    f.alts = alts.into_iter().filter(|(n, _)| *n == f.interface).map(|(_, a)| a).collect();
+    f.alts = alts
+        .into_iter()
+        .filter(|(n, _)| *n == f.interface)
+        .map(|(_, a)| a)
+        .collect();
     f.uvc_version = uvc_version;
     Some(f)
 }
@@ -209,11 +228,22 @@ pub struct Assembler {
     buf: Vec<u8>,
     fid: Option<u8>,
     broken: bool,
+    /// Incomplete or damaged frames thrown away.
+    pub dropped: u64,
+    /// Size of the last thrown-away frame (to spot a wrong frame size).
+    pub last_dropped_len: usize,
 }
 
 impl Assembler {
     pub fn new(frame_size: usize) -> Self {
-        Self { frame_size, buf: Vec::with_capacity(frame_size), fid: None, broken: false }
+        Self {
+            frame_size,
+            buf: Vec::with_capacity(frame_size),
+            fid: None,
+            broken: false,
+            dropped: 0,
+            last_dropped_len: 0,
+        }
     }
 
     /// Feeds one payload (header + data); calls `emit` for each complete frame.
@@ -252,6 +282,9 @@ impl Assembler {
     fn finish(&mut self, emit: &mut impl FnMut(&[u8])) {
         if !self.broken && self.buf.len() == self.frame_size {
             emit(&self.buf);
+        } else if !self.buf.is_empty() || self.broken {
+            self.dropped += 1;
+            self.last_dropped_len = self.buf.len();
         }
         self.buf.clear();
         self.broken = false;
@@ -270,6 +303,10 @@ pub struct Camera {
 }
 
 /// Reads all descriptors from a usbdevfs file descriptor.
+fn ctx(step: &str, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{step}: {e}"))
+}
+
 fn read_descriptors(fd: RawFd) -> io::Result<Vec<u8>> {
     unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
     let mut out = Vec::new();
@@ -292,9 +329,15 @@ impl Camera {
     /// of `width` x `height` YUYV.
     pub fn open(fd: OwnedFd, width: u16, height: u16) -> io::Result<Self> {
         let raw = fd.as_raw_fd();
-        let desc = read_descriptors(raw)?;
+        let desc = read_descriptors(raw).map_err(|e| ctx("read descriptors", e))?;
         let format = find_format(&desc, width, height).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Unsupported, format!("camera offers no uncompressed {width}x{height} format"))
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "camera offers no uncompressed {width}x{height} format ({} descriptor bytes)",
+                    desc.len()
+                ),
+            )
         })?;
         tracing::info!(
             "UVC {:x}.{:02x}: interface {}, format {}, frame {}, {} alt settings",
@@ -307,20 +350,40 @@ impl Camera {
         );
         let mut cam = Camera {
             fd,
-            endpoint: Endpoint { address: 0, kind: 0, packet_size: 0 },
+            endpoint: Endpoint {
+                address: 0,
+                kind: 0,
+                packet_size: 0,
+            },
             format,
             alt: 0,
             max_payload: 0,
             detached: false,
         };
-        cam.claim()?;
-        let (frame_size, max_payload) = cam.negotiate()?;
+        cam.claim().map_err(|e| ctx("claim interface", e))?;
+        let (frame_size, max_payload) = cam.negotiate().map_err(|e| ctx("UVC probe/commit", e))?;
         if frame_size != 0 && frame_size as usize != width as usize * height as usize * 2 {
             tracing::warn!("camera reports frame size {frame_size}");
         }
         cam.max_payload = max_payload as usize;
-        cam.select_alt(max_payload)?;
+        cam.select_alt(max_payload)
+            .map_err(|e| ctx("set alternate setting", e))?;
         Ok(cam)
+    }
+
+    /// Short description for status messages, e.g. "ISO 0x81 alt 6, 3072 B".
+    pub fn describe(&self) -> String {
+        format!(
+            "{} {:#04x} alt {}, {} B",
+            if self.endpoint.kind == 1 {
+                "ISO"
+            } else {
+                "BULK"
+            },
+            self.endpoint.address,
+            self.alt,
+            self.endpoint.packet_size
+        )
     }
 
     fn ioctl(&self, req: libc::c_ulong, arg: *mut libc::c_void) -> io::Result<libc::c_int> {
@@ -334,7 +397,11 @@ impl Camera {
             if e.raw_os_error() != Some(libc::EBUSY) {
                 return Err(e);
             }
-            let mut cmd = UsbIoctl { ifno: ifno as _, ioctl_code: USBDEVFS_DISCONNECT as _, data: std::ptr::null_mut() };
+            let mut cmd = UsbIoctl {
+                ifno: ifno as _,
+                ioctl_code: USBDEVFS_DISCONNECT as _,
+                data: std::ptr::null_mut(),
+            };
             self.ioctl(USBDEVFS_IOCTL, &mut cmd as *mut _ as *mut _)?;
             self.detached = true;
             self.ioctl(USBDEVFS_CLAIMINTERFACE, &mut ifno as *mut _ as *mut _)?;
@@ -342,7 +409,14 @@ impl Camera {
         Ok(())
     }
 
-    fn control(&self, request_type: u8, request: u8, value: u16, index: u16, data: &mut [u8]) -> io::Result<usize> {
+    fn control(
+        &self,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+    ) -> io::Result<usize> {
         let mut c = CtrlTransfer {
             request_type,
             request,
@@ -352,12 +426,17 @@ impl Camera {
             timeout: 1000,
             data: data.as_mut_ptr() as *mut _,
         };
-        self.ioctl(USBDEVFS_CONTROL, &mut c as *mut _ as *mut _).map(|n| n as usize)
+        self.ioctl(USBDEVFS_CONTROL, &mut c as *mut _ as *mut _)
+            .map(|n| n as usize)
     }
 
     /// Probe/commit negotiation; returns (max frame size, max payload size).
     fn negotiate(&self) -> io::Result<(u32, u32)> {
-        let len = if self.format.uvc_version >= 0x0110 { 34 } else { 26 };
+        let len = if self.format.uvc_version >= 0x0110 {
+            34
+        } else {
+            26
+        };
         let mut probe = vec![0u8; len];
         probe[0..2].copy_from_slice(&1u16.to_le_bytes()); // bmHint: keep frame interval
         probe[2] = self.format.format_index;
@@ -384,25 +463,41 @@ impl Camera {
     /// Picks the smallest alternate setting whose packets carry a payload, or
     /// the bulk endpoint of alternate setting 0.
     fn select_alt(&mut self, max_payload: u32) -> io::Result<()> {
-        let mut iso: Vec<&AltSetting> =
-            self.format.alts.iter().filter(|a| a.endpoint.as_ref().is_some_and(|e| e.kind == 1)).collect();
+        let mut iso: Vec<&AltSetting> = self
+            .format
+            .alts
+            .iter()
+            .filter(|a| a.endpoint.as_ref().is_some_and(|e| e.kind == 1))
+            .collect();
         iso.sort_by_key(|a| a.endpoint.as_ref().unwrap().packet_size);
         let alt = iso
             .iter()
             .find(|a| a.endpoint.as_ref().unwrap().packet_size >= max_payload)
             .or(iso.last())
             .copied()
-            .or_else(|| self.format.alts.iter().find(|a| a.endpoint.as_ref().is_some_and(|e| e.kind == 2)))
+            .or_else(|| {
+                self.format
+                    .alts
+                    .iter()
+                    .find(|a| a.endpoint.as_ref().is_some_and(|e| e.kind == 2))
+            })
             .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no streaming endpoint"))?
             .clone();
         self.endpoint = alt.endpoint.clone().unwrap();
         self.alt = alt.alt;
-        let mut si = SetInterface { interface: self.format.interface as u32, altsetting: alt.alt as u32 };
+        let mut si = SetInterface {
+            interface: self.format.interface as u32,
+            altsetting: alt.alt as u32,
+        };
         self.ioctl(USBDEVFS_SETINTERFACE, &mut si as *mut _ as *mut _)?;
         tracing::info!(
             "streaming from endpoint {:#04x} ({}), alt {}, {} B per packet",
             self.endpoint.address,
-            if self.endpoint.kind == 1 { "isochronous" } else { "bulk" },
+            if self.endpoint.kind == 1 {
+                "isochronous"
+            } else {
+                "bulk"
+            },
             alt.alt,
             self.endpoint.packet_size
         );
@@ -411,16 +506,25 @@ impl Camera {
 
     /// Streams frames to `on_frame` until it returns false or no data arrives
     /// for `timeout`.
-    pub fn stream(&mut self, timeout: Duration, mut on_frame: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+    pub fn stream(
+        &mut self,
+        timeout: Duration,
+        mut on_frame: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<()> {
         let frame_size = self.format.width as usize * self.format.height as usize * 2;
         let mut asm = Assembler::new(frame_size);
         let iso = self.endpoint.kind == 1;
         const URBS: usize = 8;
         const PACKETS: usize = 32;
         let pkt = self.endpoint.packet_size as usize;
-        let buf_len = if iso { pkt * PACKETS } else { self.max_payload.max(pkt).max(16 * 1024) };
+        let buf_len = if iso {
+            pkt * PACKETS
+        } else {
+            self.max_payload.max(pkt).max(16 * 1024)
+        };
         let n_pk = if iso { PACKETS } else { 0 };
-        let words = (std::mem::size_of::<Urb>() + n_pk * std::mem::size_of::<IsoPacket>()).div_ceil(8);
+        let words =
+            (std::mem::size_of::<Urb>() + n_pk * std::mem::size_of::<IsoPacket>()).div_ceil(8);
 
         // URB headers and their data buffers stay at fixed addresses while submitted.
         let mut urbs: Vec<Vec<u64>> = (0..URBS).map(|_| vec![0u64; words]).collect();
@@ -439,7 +543,11 @@ impl Camera {
                     (*urb).number_of_packets = n_pk as _;
                     let pk = (urb as *mut u8).add(std::mem::size_of::<Urb>()) as *mut IsoPacket;
                     for k in 0..n_pk {
-                        *pk.add(k) = IsoPacket { length: pkt as _, actual_length: 0, status: 0 };
+                        *pk.add(k) = IsoPacket {
+                            length: pkt as _,
+                            actual_length: 0,
+                            status: 0,
+                        };
                     }
                 }
             }
@@ -447,84 +555,124 @@ impl Camera {
         };
 
         let mut submitted = 0;
+        let mut start = Ok(());
         for k in 0..URBS {
             let urb = prepare(&mut urbs[k], &mut bufs[k]);
-            self.ioctl(USBDEVFS_SUBMITURB, urb as *mut _)?;
+            if let Err(e) = self.ioctl(USBDEVFS_SUBMITURB, urb as *mut _) {
+                start = Err(ctx(&format!("submit transfer ({})", self.describe()), e));
+                break;
+            }
             submitted += 1;
         }
+        // For the status message when nothing arrives.
+        let (mut packets, mut bytes, mut bad) = (0u64, 0u64, 0u64);
 
         let mut last_frame = Instant::now();
-        let result = loop {
-            let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
-            let r = unsafe { libc::poll(&mut pfd, 1, 100) };
-            if r < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break Err(e);
-            }
-            if pfd.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-                break Err(io::Error::new(io::ErrorKind::BrokenPipe, "camera disconnected"));
-            }
-            if last_frame.elapsed() > timeout {
-                break Err(io::Error::new(io::ErrorKind::TimedOut, "no frames"));
-            }
-            let mut stop = false;
-            let mut failed = None;
-            // Reap everything that completed.
+        let result = if let Err(e) = start {
+            Err(e)
+        } else {
             loop {
-                let mut done: *mut Urb = std::ptr::null_mut();
-                match self.ioctl(USBDEVFS_REAPURBNDELAY, &mut done as *mut _ as *mut _) {
-                    Ok(_) => {}
-                    Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => break,
-                    Err(e) => {
-                        failed = Some(e);
-                        break;
-                    }
-                }
-                let Some(k) = urbs.iter().position(|u| u.as_ptr() as *mut Urb == done) else { continue };
-                submitted -= 1;
-                let urb = done;
-                let status = unsafe { (*urb).status };
-                if status == -libc::ENODEV || status == -libc::ESHUTDOWN {
-                    failed = Some(io::Error::new(io::ErrorKind::BrokenPipe, "camera disconnected"));
-                    break;
-                }
-                let mut emit = |f: &[u8]| {
-                    last_frame = Instant::now();
-                    if !on_frame(f) {
-                        stop = true;
-                    }
+                let mut pfd = libc::pollfd {
+                    fd: self.fd.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
                 };
-                if iso {
-                    let pk = unsafe { (urb as *mut u8).add(std::mem::size_of::<Urb>()) as *const IsoPacket };
-                    for p in 0..n_pk {
-                        let d = unsafe { *pk.add(p) };
-                        if d.status != 0 || d.actual_length == 0 {
-                            continue;
-                        }
-                        let off = p * pkt;
-                        asm.push(&bufs[k][off..off + d.actual_length as usize], &mut emit);
+                let r = unsafe { libc::poll(&mut pfd, 1, 100) };
+                if r < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
                     }
-                } else if status == 0 {
-                    let n = unsafe { (*urb).actual_length } as usize;
-                    asm.push(&bufs[k][..n], &mut emit);
+                    break Err(e);
                 }
-                if !stop {
-                    let urb = prepare(&mut urbs[k], &mut bufs[k]);
-                    if let Err(e) = self.ioctl(USBDEVFS_SUBMITURB, urb as *mut _) {
-                        failed = Some(e);
+                if pfd.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                    break Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "camera disconnected",
+                    ));
+                }
+                if last_frame.elapsed() > timeout {
+                    break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "no frames via {}: {packets} packets, {bytes} bytes, {bad} errors, {} frames dropped (last {} of {frame_size} B)",
+                        self.describe(),
+                        asm.dropped,
+                        asm.last_dropped_len
+                    ),
+                ));
+                }
+                let mut stop = false;
+                let mut failed = None;
+                // Reap everything that completed.
+                loop {
+                    let mut done: *mut Urb = std::ptr::null_mut();
+                    match self.ioctl(USBDEVFS_REAPURBNDELAY, &mut done as *mut _ as *mut _) {
+                        Ok(_) => {}
+                        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => break,
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                    let Some(k) = urbs.iter().position(|u| u.as_ptr() as *mut Urb == done) else {
+                        continue;
+                    };
+                    submitted -= 1;
+                    let urb = done;
+                    let status = unsafe { (*urb).status };
+                    if status == -libc::ENODEV || status == -libc::ESHUTDOWN {
+                        failed = Some(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "camera disconnected",
+                        ));
                         break;
                     }
-                    submitted += 1;
+                    let mut emit = |f: &[u8]| {
+                        last_frame = Instant::now();
+                        if !on_frame(f) {
+                            stop = true;
+                        }
+                    };
+                    if iso {
+                        let pk = unsafe {
+                            (urb as *mut u8).add(std::mem::size_of::<Urb>()) as *const IsoPacket
+                        };
+                        for p in 0..n_pk {
+                            let d = unsafe { *pk.add(p) };
+                            if d.status != 0 {
+                                bad += 1;
+                                continue;
+                            }
+                            if d.actual_length == 0 {
+                                continue;
+                            }
+                            packets += 1;
+                            bytes += d.actual_length as u64;
+                            let off = p * pkt;
+                            asm.push(&bufs[k][off..off + d.actual_length as usize], &mut emit);
+                        }
+                    } else if status == 0 {
+                        let n = unsafe { (*urb).actual_length } as usize;
+                        packets += 1;
+                        bytes += n as u64;
+                        asm.push(&bufs[k][..n], &mut emit);
+                    }
+                    if !stop {
+                        let urb = prepare(&mut urbs[k], &mut bufs[k]);
+                        if let Err(e) = self.ioctl(USBDEVFS_SUBMITURB, urb as *mut _) {
+                            failed = Some(e);
+                            break;
+                        }
+                        submitted += 1;
+                    }
                 }
-            }
-            if let Some(e) = failed {
-                break Err(e);
-            }
-            if stop {
-                break Ok(());
+                if let Some(e) = failed {
+                    break Err(e);
+                }
+                if stop {
+                    break Ok(());
+                }
             }
         };
 
@@ -537,7 +685,9 @@ impl Camera {
             let mut done: *mut Urb = std::ptr::null_mut();
             match self.ioctl(USBDEVFS_REAPURBNDELAY, &mut done as *mut _ as *mut _) {
                 Ok(_) => submitted -= 1,
-                Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
                 Err(_) => break,
             }
         }
@@ -552,12 +702,19 @@ impl Camera {
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        let mut si = SetInterface { interface: self.format.interface as u32, altsetting: 0 };
+        let mut si = SetInterface {
+            interface: self.format.interface as u32,
+            altsetting: 0,
+        };
         let _ = self.ioctl(USBDEVFS_SETINTERFACE, &mut si as *mut _ as *mut _);
         let mut ifno = self.format.interface as libc::c_uint;
         let _ = self.ioctl(USBDEVFS_RELEASEINTERFACE, &mut ifno as *mut _ as *mut _);
         if self.detached {
-            let mut cmd = UsbIoctl { ifno: ifno as _, ioctl_code: USBDEVFS_CONNECT as _, data: std::ptr::null_mut() };
+            let mut cmd = UsbIoctl {
+                ifno: ifno as _,
+                ioctl_code: USBDEVFS_CONNECT as _,
+                data: std::ptr::null_mut(),
+            };
             let _ = self.ioctl(USBDEVFS_IOCTL, &mut cmd as *mut _ as *mut _);
         }
     }
@@ -568,9 +725,17 @@ impl Drop for Camera {
 pub fn find_device(vid: u16, pid: u16) -> Option<std::path::PathBuf> {
     for e in std::fs::read_dir("/sys/bus/usb/devices").ok()?.flatten() {
         let p = e.path();
-        let read = |f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_string());
-        let (Some(v), Some(d)) = (read("idVendor"), read("idProduct")) else { continue };
-        if u16::from_str_radix(&v, 16).ok() == Some(vid) && u16::from_str_radix(&d, 16).ok() == Some(pid) {
+        let read = |f: &str| {
+            std::fs::read_to_string(p.join(f))
+                .ok()
+                .map(|s| s.trim().to_string())
+        };
+        let (Some(v), Some(d)) = (read("idVendor"), read("idProduct")) else {
+            continue;
+        };
+        if u16::from_str_radix(&v, 16).ok() == Some(vid)
+            && u16::from_str_radix(&d, 16).ok() == Some(pid)
+        {
             let bus: u32 = read("busnum")?.parse().ok()?;
             let dev: u32 = read("devnum")?.parse().ok()?;
             return Some(format!("/dev/bus/usb/{bus:03}/{dev:03}").into());
@@ -589,7 +754,21 @@ mod tests {
         let mut d = vec![];
         d.extend([9, 2, 0, 0, 2, 1, 0, 0x80, 250]); // config
         d.extend([9, 4, 0, 0, 1, CC_VIDEO, SC_VIDEOCONTROL, 0, 0]);
-        d.extend([13, CS_INTERFACE, VC_HEADER, 0x10, 0x01, 0, 0, 0, 0, 0, 0, 1, 1]);
+        d.extend([
+            13,
+            CS_INTERFACE,
+            VC_HEADER,
+            0x10,
+            0x01,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+        ]);
         d.extend([9, 4, 1, 0, 0, CC_VIDEO, SC_VIDEOSTREAMING, 0, 0]);
         let mut fmt = vec![27, CS_INTERFACE, VS_FORMAT_UNCOMPRESSED, 1, 1];
         fmt.extend(b"YUY2");

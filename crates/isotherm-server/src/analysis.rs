@@ -73,7 +73,10 @@ impl Index {
         }
         let mut v = Vec::new();
         for r in &meta.flatfields {
-            if let Some(ff) = fs::read(self.dir.join(&r.file)).ok().and_then(|b| FlatField::from_bytes(&b)) {
+            if let Some(ff) = fs::read(self.dir.join(&r.file))
+                .ok()
+                .and_then(|b| FlatField::from_bytes(&b))
+            {
                 v.push((r.from_seq, Arc::new(ff)));
             }
         }
@@ -106,17 +109,26 @@ impl Index {
             });
             self.scanned += raw.stored_len();
         }
-        let finished = session::read_meta(&self.dir).map(|m| m.ended_ms.is_some()).unwrap_or(false);
+        let finished = session::read_meta(&self.dir)
+            .map(|m| m.ended_ms.is_some())
+            .unwrap_or(false);
         if finished {
             if let Err(e) = self.save_cache() {
-                tracing::warn!("could not write frame index for {}: {e}", self.dir.display());
+                tracing::warn!(
+                    "could not write frame index for {}: {e}",
+                    self.dir.display()
+                );
             }
         }
         Ok(())
     }
 
     fn flatfield_for(&self, seq: u32) -> Option<&FlatField> {
-        self.flatfields.iter().rev().find(|(from, _)| *from <= seq).map(|(_, f)| f.as_ref())
+        self.flatfields
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= seq)
+            .map(|(_, f)| f.as_ref())
     }
 
     fn frame_of(&self, raw: &RawRecord, corrected: bool) -> io::Result<ThermalFrame> {
@@ -129,10 +141,14 @@ impl Index {
 
     /// Frame `i`, with the halo correction recorded for it unless `corrected` is false.
     pub fn frame(&self, i: usize, corrected: bool) -> io::Result<(Entry, ThermalFrame)> {
-        let e = *self.entries.get(i).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such frame"))?;
+        let e = *self
+            .entries
+            .get(i)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such frame"))?;
         let mut f = File::open(self.dir.join("frames.isr"))?;
         f.seek(SeekFrom::Start(e.offset))?;
-        let raw = record::read_raw(&mut f)?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "truncated"))?;
+        let raw = record::read_raw(&mut f)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "truncated"))?;
         Ok((e, self.frame_of(&raw, corrected)?))
     }
 
@@ -194,7 +210,8 @@ pub struct Cache {
 impl Cache {
     /// The up-to-date index of a session.
     pub fn get(&self, data: &Path, id: &str) -> io::Result<Arc<Mutex<Index>>> {
-        let dir = session::session_dir(data, id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such session"))?;
+        let dir = session::session_dir(data, id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such session"))?;
         let idx = {
             let mut map = self.map.lock().unwrap();
             match map.get(id) {
@@ -230,12 +247,21 @@ pub struct Timeline {
 pub fn timeline(idx: &Index, max: usize) -> Timeline {
     let n = idx.entries.len();
     let per = n.div_ceil(max.max(1)).max(1);
-    let mut t = Timeline { frames: n, index: vec![], time_ms: vec![], min: vec![], max: vec![], mean: vec![] };
+    let mut t = Timeline {
+        frames: n,
+        index: vec![],
+        time_ms: vec![],
+        min: vec![],
+        max: vec![],
+        mean: vec![],
+    };
     for (b, chunk) in idx.entries.chunks(per).enumerate() {
         t.index.push(b * per);
         t.time_ms.push(chunk[0].time_ms);
-        t.min.push(raw_to_celsius(chunk.iter().map(|e| e.min).min().unwrap()));
-        t.max.push(raw_to_celsius(chunk.iter().map(|e| e.max).max().unwrap()));
+        t.min
+            .push(raw_to_celsius(chunk.iter().map(|e| e.min).min().unwrap()));
+        t.max
+            .push(raw_to_celsius(chunk.iter().map(|e| e.max).max().unwrap()));
         let m = chunk.iter().map(|e| e.mean as f64).sum::<f64>() / chunk.len() as f64;
         t.mean.push((m / 64.0 - 273.15) as f32);
     }
@@ -300,19 +326,34 @@ pub struct TrackResult {
 pub fn track(idx: &Index, req: &TrackReq) -> io::Result<TrackResult> {
     let n = idx.entries.len();
     if n == 0 {
-        return Ok(TrackResult { index: vec![], time_ms: vec![], series: vec![] });
+        return Ok(TrackResult {
+            index: vec![],
+            time_ms: vec![],
+            series: vec![],
+        });
     }
     let from = req.from.min(n - 1);
     let to = req.to.unwrap_or(n - 1).clamp(from, n - 1);
-    let stride = (to - from + 1).div_ceil(req.max_samples.clamp(10, 100_000)).max(1);
+    let stride = (to - from + 1)
+        .div_ceil(req.max_samples.clamp(10, 100_000))
+        .max(1);
     let mut regions: Vec<Region> = req
         .rois
         .iter()
         .map(|r| {
             let shape = if r.kind == "rect" {
-                Shape::Rect { x: r.x, y: r.y, w: r.w.max(1.0), h: r.h.max(1.0) }
+                Shape::Rect {
+                    x: r.x,
+                    y: r.y,
+                    w: r.w.max(1.0),
+                    h: r.h.max(1.0),
+                }
             } else {
-                Shape::Spot { x: r.x, y: r.y, r: r.r.clamp(0.0, 20.0) }
+                Shape::Spot {
+                    x: r.x,
+                    y: r.y,
+                    r: r.r.clamp(0.0, 20.0),
+                }
             };
             Region::new(shape, r.follow)
         })
@@ -335,7 +376,9 @@ pub fn track(idx: &Index, req: &TrackReq) -> io::Result<TrackResult> {
         if pos != e.offset {
             file.seek(SeekFrom::Start(e.offset))?;
         }
-        let Some(raw) = record::read_raw(&mut file)? else { break };
+        let Some(raw) = record::read_raw(&mut file)? else {
+            break;
+        };
         pos = e.offset + raw.stored_len();
         let frame = idx.frame_of(&raw, req.corrected)?;
         let samples: Vec<Option<Sample>> = regions.iter_mut().map(|r| r.step(&frame)).collect();
@@ -358,7 +401,11 @@ pub fn track(idx: &Index, req: &TrackReq) -> io::Result<TrackResult> {
 /// Writes a session directory as an uncompressed tar archive (the frames
 /// are already compressed). Index and temporary files are left out.
 pub fn write_tar(dir: &Path, w: &mut impl Write) -> io::Result<()> {
-    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("session").to_string();
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session")
+        .to_string();
     let mut files: Vec<PathBuf> = fs::read_dir(dir)?
         .flatten()
         .map(|e| e.path())
@@ -414,9 +461,15 @@ mod tests {
     use isotherm_core::synth;
 
     fn make_session(data: &Path, frames: usize) -> String {
-        let mut rec = session::Recorder::start(data, "Test", "", 1, Default::default(), 1_000_000, None).unwrap();
+        let mut rec =
+            session::Recorder::start(data, "Test", "", 1, Default::default(), 1_000_000, None)
+                .unwrap();
         for i in 0..frames {
-            rec.push(&synth::frame(i as f32 * 0.1), i as u32, 1_000_000 + i as u64 * 40);
+            rec.push(
+                &synth::frame(i as f32 * 0.1),
+                i as u32,
+                1_000_000 + i as u64 * 40,
+            );
         }
         let meta = rec.stop(1_000_000 + frames as u64 * 40).unwrap();
         meta.id
@@ -431,18 +484,34 @@ mod tests {
         let idx = cache.get(&tmp, &id).unwrap();
         let idx = idx.lock().unwrap();
         assert_eq!(idx.entries.len(), 50);
-        assert!(session::session_dir(&tmp, &id).unwrap().join("index.bin").is_file());
+        assert!(session::session_dir(&tmp, &id)
+            .unwrap()
+            .join("index.bin")
+            .is_file());
 
         let t = timeline(&idx, 10);
         assert_eq!(t.index.len(), 10);
-        assert!(t.max[0] > 30.0 && t.min[0] < 21.0, "{:?} {:?}", t.max, t.min);
+        assert!(
+            t.max[0] > 30.0 && t.min[0] < 21.0,
+            "{:?} {:?}",
+            t.max,
+            t.min
+        );
 
         let (e, f) = idx.frame(7, true).unwrap();
         assert_eq!(e.seq, 7);
         assert_eq!(f.raw, synth::frame(0.7).raw);
 
         let req = TrackReq {
-            rois: vec![RoiReq { kind: "spot".into(), x: 10.0, y: 10.0, r: 1.0, w: 0.0, h: 0.0, follow: false }],
+            rois: vec![RoiReq {
+                kind: "spot".into(),
+                x: 10.0,
+                y: 10.0,
+                r: 1.0,
+                w: 0.0,
+                h: 0.0,
+                follow: false,
+            }],
             from: 0,
             to: None,
             max_samples: 10,

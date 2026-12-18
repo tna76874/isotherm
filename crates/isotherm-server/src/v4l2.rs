@@ -126,7 +126,14 @@ const _: () = {
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     assert!(std::mem::size_of::<Format>() == 204);
-    assert!(std::mem::size_of::<Buffer>() == if std::mem::size_of::<libc::timeval>() == 8 { 68 } else { 80 });
+    assert!(
+        std::mem::size_of::<Buffer>()
+            == if std::mem::size_of::<libc::timeval>() == 8 {
+                68
+            } else {
+                80
+            }
+    );
 };
 
 const VIDIOC_QUERYCAP: u64 = ioc(R, 0, std::mem::size_of::<Capability>());
@@ -190,7 +197,12 @@ impl Device {
     pub fn open(path: &Path, width: u32, height: u32, pixfmt: u32) -> io::Result<Self> {
         let c = CString::new(path.as_os_str().as_encoded_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
-        let raw = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        let raw = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -198,7 +210,11 @@ impl Device {
 
         let mut cap = Capability::default();
         xioctl(&fd, VIDIOC_QUERYCAP, &mut cap)?;
-        let caps = if cap.capabilities & CAP_DEVICE_CAPS != 0 { cap.device_caps } else { cap.capabilities };
+        let caps = if cap.capabilities & CAP_DEVICE_CAPS != 0 {
+            cap.device_caps
+        } else {
+            cap.capabilities
+        };
         if caps & CAP_VIDEO_CAPTURE == 0 || caps & CAP_STREAMING == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -210,17 +226,31 @@ impl Device {
             type_: BUF_TYPE_VIDEO_CAPTURE,
             fmt: FormatUnion { raw: [0; 200] },
         };
-        fmt.fmt.pix = PixFormat { width, height, pixelformat: pixfmt, field: FIELD_NONE, ..Default::default() };
+        fmt.fmt.pix = PixFormat {
+            width,
+            height,
+            pixelformat: pixfmt,
+            field: FIELD_NONE,
+            ..Default::default()
+        };
         xioctl(&fd, VIDIOC_S_FMT, &mut fmt)?;
         let got = unsafe { fmt.fmt.pix };
         if got.width != width || got.height != height || got.pixelformat != pixfmt {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("device refused {width}x{height}, offers {}x{}", got.width, got.height),
+                format!(
+                    "device refused {width}x{height}, offers {}x{}",
+                    got.width, got.height
+                ),
             ));
         }
 
-        let mut req = RequestBuffers { count: 4, type_: BUF_TYPE_VIDEO_CAPTURE, memory: MEMORY_MMAP, ..Default::default() };
+        let mut req = RequestBuffers {
+            count: 4,
+            type_: BUF_TYPE_VIDEO_CAPTURE,
+            memory: MEMORY_MMAP,
+            ..Default::default()
+        };
         xioctl(&fd, VIDIOC_REQBUFS, &mut req)?;
         if req.count < 2 {
             return Err(io::Error::other("driver granted fewer than 2 buffers"));
@@ -228,7 +258,12 @@ impl Device {
 
         let mut maps = Vec::new();
         for index in 0..req.count {
-            let mut b = Buffer { index, type_: BUF_TYPE_VIDEO_CAPTURE, memory: MEMORY_MMAP, ..Default::default() };
+            let mut b = Buffer {
+                index,
+                type_: BUF_TYPE_VIDEO_CAPTURE,
+                memory: MEMORY_MMAP,
+                ..Default::default()
+            };
             xioctl(&fd, VIDIOC_QUERYBUF, &mut b)?;
             let len = b.length as usize;
             let ptr = unsafe {
@@ -264,20 +299,39 @@ impl Device {
 
     /// Waits up to `timeout` for a frame and hands its bytes to `f`.
     /// Returns `Ok(None)` on timeout.
-    pub fn next_frame<R>(&mut self, timeout: Duration, f: impl FnOnce(&[u8]) -> R) -> io::Result<Option<R>> {
-        let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    pub fn next_frame<R>(
+        &mut self,
+        timeout: Duration,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> io::Result<Option<R>> {
+        let mut pfd = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let r = unsafe { libc::poll(&mut pfd, 1, timeout.as_millis() as libc::c_int) };
         if r < 0 {
             let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::Interrupted { Ok(None) } else { Err(e) };
+            return if e.kind() == io::ErrorKind::Interrupted {
+                Ok(None)
+            } else {
+                Err(e)
+            };
         }
         if r == 0 {
             return Ok(None);
         }
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "device disconnected"));
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "device disconnected",
+            ));
         }
-        let mut b = Buffer { type_: BUF_TYPE_VIDEO_CAPTURE, memory: MEMORY_MMAP, ..Default::default() };
+        let mut b = Buffer {
+            type_: BUF_TYPE_VIDEO_CAPTURE,
+            memory: MEMORY_MMAP,
+            ..Default::default()
+        };
         match xioctl(&self.fd, VIDIOC_DQBUF, &mut b) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),

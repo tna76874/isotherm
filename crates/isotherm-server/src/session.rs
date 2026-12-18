@@ -140,7 +140,10 @@ impl Recorder {
         now_ms: u64,
         flatfield: Option<(&[u8], u32)>,
     ) -> io::Result<Self> {
-        let now = Local.timestamp_millis_opt(now_ms as i64).single().unwrap_or_else(Local::now);
+        let now = Local
+            .timestamp_millis_opt(now_ms as i64)
+            .single()
+            .unwrap_or_else(Local::now);
         let mut id = now.format("%Y-%m-%d_%H%M%S").to_string();
         let s = slug(name);
         if !s.is_empty() {
@@ -156,7 +159,11 @@ impl Recorder {
         let meta = SessionMeta {
             format: FORMAT.into(),
             id,
-            name: if name.trim().is_empty() { "Messung".into() } else { name.trim().into() },
+            name: if name.trim().is_empty() {
+                "Messung".into()
+            } else {
+                name.trim().into()
+            },
             notes: notes.into(),
             started: local_time(now_ms),
             started_ms: now_ms,
@@ -177,32 +184,34 @@ impl Recorder {
         let counters = Arc::new(Mutex::new(Counters::default()));
         let (tx, rx) = sync_channel::<Job>(64);
         let c = counters.clone();
-        let handle = std::thread::Builder::new().name("recorder".into()).spawn(move || {
-            let mut since_flush = 0;
-            for job in rx {
-                let Job::Frame(frame, seq, time_ms) = job;
-                let res = writer.write(&frame, seq, time_ms).and_then(|_| {
-                    since_flush += 1;
-                    if since_flush >= 25 {
-                        since_flush = 0;
-                        writer.flush()
-                    } else {
-                        Ok(())
+        let handle = std::thread::Builder::new()
+            .name("recorder".into())
+            .spawn(move || {
+                let mut since_flush = 0;
+                for job in rx {
+                    let Job::Frame(frame, seq, time_ms) = job;
+                    let res = writer.write(&frame, seq, time_ms).and_then(|_| {
+                        since_flush += 1;
+                        if since_flush >= 25 {
+                            since_flush = 0;
+                            writer.flush()
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    let mut c = c.lock().unwrap();
+                    c.frames = writer.frames;
+                    c.bytes = writer.bytes;
+                    if let Err(e) = res {
+                        tracing::error!("recording write failed: {e}");
+                        c.error = Some(e.to_string());
+                        break;
                     }
-                });
-                let mut c = c.lock().unwrap();
-                c.frames = writer.frames;
-                c.bytes = writer.bytes;
-                if let Err(e) = res {
-                    tracing::error!("recording write failed: {e}");
-                    c.error = Some(e.to_string());
-                    break;
                 }
-            }
-            if let Err(e) = writer.flush() {
-                c.lock().unwrap().error = Some(e.to_string());
-            }
-        })?;
+                if let Err(e) = writer.flush() {
+                    c.lock().unwrap().error = Some(e.to_string());
+                }
+            })?;
 
         let mut rec = Self {
             dir,
@@ -241,7 +250,10 @@ impl Recorder {
         let file = format!("flatfield-{seq}.bin");
         match fs::write(self.dir.join(&file), bytes) {
             Ok(()) => {
-                self.meta.flatfields.push(FlatfieldRef { from_seq: seq, file });
+                self.meta.flatfields.push(FlatfieldRef {
+                    from_seq: seq,
+                    file,
+                });
                 let _ = self.write_meta();
             }
             Err(e) => tracing::error!("could not store flat-field in session: {e}"),
@@ -249,7 +261,9 @@ impl Recorder {
     }
 
     pub fn add_marker(&mut self, m: &Marker) -> io::Result<()> {
-        let mut f = OpenOptions::new().append(true).open(self.dir.join("markers.jsonl"))?;
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(self.dir.join("markers.jsonl"))?;
         let line = serde_json::to_string(m).map_err(io::Error::other)?;
         writeln!(f, "{line}")?;
         f.sync_data()?;
@@ -280,7 +294,11 @@ impl Recorder {
         self.meta.ended_ms = Some(now_ms);
         self.meta.ended = Some(local_time(now_ms));
         self.write_meta()?;
-        tracing::info!("session {} stopped: {} frames", self.meta.id, self.meta.frames);
+        tracing::info!(
+            "session {} stopped: {} frames",
+            self.meta.id,
+            self.meta.frames
+        );
         Ok(self.meta)
     }
 
@@ -300,7 +318,10 @@ pub fn read_markers(dir: &Path) -> io::Result<Vec<Marker>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+    Ok(text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect())
 }
 
 pub fn list(data: &Path) -> Vec<SessionMeta> {
@@ -324,7 +345,11 @@ pub fn update_meta(dir: &Path, name: Option<&str>, notes: Option<&str>) -> io::R
     let mut meta = read_meta(dir)?;
     if let Some(n) = name {
         let n = n.trim();
-        meta.name = if n.is_empty() { "Messung".into() } else { n.into() };
+        meta.name = if n.is_empty() {
+            "Messung".into()
+        } else {
+            n.into()
+        };
     }
     if let Some(n) = notes {
         meta.notes = n.into();
@@ -338,7 +363,13 @@ pub fn update_meta(dir: &Path, name: Option<&str>, notes: Option<&str>) -> io::R
 
 /// Total size of the files in a session directory.
 pub fn dir_size(dir: &Path) -> u64 {
-    fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
 }
 
 /// Resolves a session id to its directory, refusing path tricks.

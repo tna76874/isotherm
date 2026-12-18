@@ -125,7 +125,13 @@ async fn main() -> anyhow::Result<()> {
 
 async fn run_server(a: ServeArgs) -> anyhow::Result<()> {
     let listener = bind(a.listen).await?;
-    let opts = Options { source: a.source.source(), listen: a.listen, web: a.web, ui: a.ui, data: a.data };
+    let opts = Options {
+        source: a.source.source(),
+        listen: a.listen,
+        web: a.web,
+        ui: a.ui,
+        data: a.data,
+    };
     serve(opts, listener, async {
         let _ = tokio::signal::ctrl_c().await;
     })
@@ -139,7 +145,11 @@ async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
     let data = a.data.unwrap_or_else(launch::default_data_dir);
     let listener = bind(a.listen).await?;
     let addr = listener.local_addr()?;
-    let host = if addr.ip().is_unspecified() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
+    let host = if addr.ip().is_unspecified() {
+        "127.0.0.1".to_string()
+    } else {
+        addr.ip().to_string()
+    };
     let url = format!("http://{host}:{}/", addr.port());
     println!("Isotherm läuft: {url}   (Daten: {})", data.display());
 
@@ -158,7 +168,13 @@ async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
             }
         }
     };
-    let opts = Options { source: a.source.source(), listen: addr, web: a.web, ui, data };
+    let opts = Options {
+        source: a.source.source(),
+        listen: addr,
+        web: a.web,
+        ui,
+        data,
+    };
     serve(opts, listener, async move {
         match window {
             // Stop together with the window we opened.

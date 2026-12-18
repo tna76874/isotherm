@@ -5,14 +5,14 @@ pub mod analysis;
 pub mod api;
 pub mod capture;
 pub mod export;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod launch;
 pub mod pipeline;
 pub mod session;
 pub mod ui;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod uvc;
 pub mod v4l2;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub mod launch;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -62,11 +62,15 @@ pub async fn serve(
     let shared = Shared::new(opts.data.clone());
     capture::spawn(opts.source, shared.clone());
 
-    let app = Router::new().route("/ws", get(ws_handler)).merge(api::routes());
+    let app = Router::new()
+        .route("/ws", get(ws_handler))
+        .merge(api::routes());
     let app = ui::attach(app, opts.ui, opts.web).with_state(shared.clone());
 
     tracing::info!("listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
 
     // Close a running session cleanly so session.json has its end time.
     let rec = shared.pipeline.lock().unwrap().recorder.take();

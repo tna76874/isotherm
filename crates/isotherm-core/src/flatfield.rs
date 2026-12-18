@@ -29,7 +29,13 @@ pub struct Accumulator {
 
 impl Accumulator {
     pub fn new(width: usize, height: usize) -> Self {
-        Self { width, height, sum: vec![0; width * height], sum_sq: vec![0; width * height], frames: 0 }
+        Self {
+            width,
+            height,
+            sum: vec![0; width * height],
+            sum_sq: vec![0; width * height],
+            frames: 0,
+        }
     }
 
     pub fn add(&mut self, f: &ThermalFrame) {
@@ -67,7 +73,9 @@ impl Accumulator {
             .map(|(&q, &m)| (q as f64 / n as f64 - (m as f64).powi(2)).max(0.0).sqrt() as f32)
             .sum::<f32>()
             / mean.len() as f32;
-        let (lo, hi) = offset.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        let (lo, hi) = offset
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
         let report = Report {
             frames: self.frames,
             scene_celsius: median / RAW_PER_KELVIN - 273.15,
@@ -139,7 +147,11 @@ impl FlatField {
             .zip(&self.offset)
             .map(|(&v, &o)| (v as f32 - o).round().clamp(0.0, u16::MAX as f32) as u16)
             .collect();
-        ThermalFrame { width: f.width, height: f.height, raw }
+        ThermalFrame {
+            width: f.width,
+            height: f.height,
+            raw,
+        }
     }
 
     /// Serialises as `ISOF`, u16 width, u16 height, u32 frames, u64 created_ms,
@@ -172,8 +184,18 @@ impl FlatField {
         if body.len() != width * height * 4 {
             return None;
         }
-        let offset = body.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-        Some(Self { width, height, frames, created_ms, smooth_radius, offset })
+        let offset = body
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        Some(Self {
+            width,
+            height,
+            frames,
+            created_ms,
+            smooth_radius,
+            offset,
+        })
     }
 }
 
@@ -240,7 +262,11 @@ mod tests {
                 raw.push(celsius_to_raw(base(x, y) + halo(x, y) + noise));
             }
         }
-        ThermalFrame { width: WIDTH, height: HEIGHT, raw }
+        ThermalFrame {
+            width: WIDTH,
+            height: HEIGHT,
+            raw,
+        }
     }
 
     #[test]
@@ -255,18 +281,34 @@ mod tests {
         assert!(rep.problems().is_empty(), "{rep:?}");
 
         // A new scene with a hot object: ring gone, object kept.
-        let hot = |x: usize, y: usize| if (40..60).contains(&x) && (40..60).contains(&y) { 35.0 } else { 22.0 };
+        let hot = |x: usize, y: usize| {
+            if (40..60).contains(&x) && (40..60).contains(&y) {
+                35.0
+            } else {
+                22.0
+            }
+        };
         let fixed = ff.apply(&scene(hot, 99));
         let s = fixed.stats();
         // Offset correction is relative: compare the ring with the centre.
         let patch = |cx: usize, cy: usize| {
-            let v: Vec<f32> = (cy - 2..=cy + 2).flat_map(|y| (cx - 2..=cx + 2).map(move |x| (x, y))).map(|(x, y)| fixed.celsius(x, y)).collect();
+            let v: Vec<f32> = (cy - 2..=cy + 2)
+                .flat_map(|y| (cx - 2..=cx + 2).map(move |x| (x, y)))
+                .map(|(x, y)| fixed.celsius(x, y))
+                .collect();
             v.iter().sum::<f32>() / v.len() as f32
         };
         let (ring, centre) = (patch(128 + 80, 96), patch(128, 96));
         let uncorrected = 2.0; // ring height before correction
-        assert!((ring - centre).abs() < 0.15 * uncorrected, "ring {ring} vs centre {centre}");
-        assert!((s.max.celsius() - centre - 13.0).abs() < 0.5, "hot spot {}", s.max.celsius());
+        assert!(
+            (ring - centre).abs() < 0.15 * uncorrected,
+            "ring {ring} vs centre {centre}"
+        );
+        assert!(
+            (s.max.celsius() - centre - 13.0).abs() < 0.5,
+            "hot spot {}",
+            s.max.celsius()
+        );
     }
 
     #[test]
