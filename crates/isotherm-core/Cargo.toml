@@ -1,0 +1,9 @@
+[package]
+name = "isotherm-core"
+description = "Frame decoding and temperature math for 256x192 UVC thermal cameras"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
