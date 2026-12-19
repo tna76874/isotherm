@@ -5,7 +5,7 @@
 // "Nachführen" repeats a small search every few seconds: the offset between the
 // two cameras depends on the distance to the object (parallax).
 
-import { defaultAlign, moveAlign, uvMatrix, type Align } from './align'
+import { defaultAlign, moveAlign, uvMatrix, zoomAlign, zoomToFit, type Align } from './align'
 import type { AlignJob, AlignResult } from './align.worker'
 import type { CameraOverlay } from './renderer'
 import type { Frame } from './protocol'
@@ -50,7 +50,7 @@ function scaleFromSaved(): number | null {
   if (appDefault) return null
   for (const st of Object.values((saved.aligns ?? {}) as Record<string, Stored>)) {
     if (st.score < GOOD_SCORE || !st.gw) continue
-    const f = st.align.k / defaultAlign(st.gw, st.gh, 256, 192).k
+    const f = st.align.k / defaultAlign(st.gw, st.gh, 256, 192, saved.zoomOf ?? 1).k
     if (Number.isFinite(f) && f > 0.3 && f < 5) return f
   }
   return null
@@ -86,6 +86,10 @@ export const camera = $state<{
    * cropped picture), not on the scene. null: not known yet.
    */
   kFactor: number | null
+  /** Zoom of the camera, where the device lets the page set it; null: it does not. `value` 1: none. */
+  zoom: { min: number; max: number; step: number; value: number } | null
+  /** The zoom the saved alignments belong to. */
+  zoomOf: number
 }>({
   on: false,
   status: 'off',
@@ -101,6 +105,8 @@ export const camera = $state<{
   mountSure: appDefault ? true : (saved.mountSure ?? false),
   note: '',
   kFactor: saved.kFactor ?? scaleFromSaved(),
+  zoom: null,
+  zoomOf: saved.zoomOf ?? 1,
 })
 
 /** Orientation of the thermal view: mirroring, mounting turn and the phone's screen turn. */
@@ -130,6 +136,7 @@ export function saveCameraSettings() {
       mountSure: camera.mountSure,
       mountVersion: MOUNT_VERSION,
       kFactor: camera.kFactor,
+      zoomOf: camera.zoomOf,
     }),
   )
 }
@@ -157,11 +164,13 @@ export async function startCamera() {
   camera.error = ''
   const run = ++cameraRun
   try {
-    const s = await navigator.mediaDevices.getUserMedia({
-      audio: false,
+    const s = await openCamera({
       // 4:3 like the thermal sensor (16:9 would cut off top and bottom); the
       // back camera. Enough pixels to read signs and type plates afterwards.
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 }, aspectRatio: { ideal: 4 / 3 } },
+      facingMode: { ideal: 'environment' },
+      width: { ideal: 1920 },
+      height: { ideal: 1440 },
+      aspectRatio: { ideal: 4 / 3 },
     })
     if (run !== cameraRun) {
       s.getTracks().forEach((t) => t.stop())
@@ -175,6 +184,8 @@ export async function startCamera() {
     v.srcObject = s
     await v.play()
     if (run !== cameraRun) return
+    await readZoom(s.getVideoTracks()[0])
+    if (run !== cameraRun) return
     camera.status = 'on'
     camera.wanted = true
     saveCameraSettings()
@@ -185,6 +196,82 @@ export async function startCamera() {
     camera.error =
       (e as Error).name === 'NotAllowedError' ? 'Kamera nicht freigegeben' : `Kamera: ${(e as Error).message}`
   }
+}
+
+/** Opens the camera, with control over its zoom where the browser knows that. */
+async function openCamera(video: MediaTrackConstraints): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...video, zoom: true } as MediaTrackConstraints })
+  } catch (e) {
+    // Not allowed stays not allowed; anything else may be due to the zoom.
+    if ((e as Error).name === 'NotAllowedError') throw e
+    return navigator.mediaDevices.getUserMedia({ audio: false, video })
+  }
+}
+
+/** What the device calls no zoom: 1 on phones, e.g. 100 on webcams. */
+let zoomUnit = 1
+const zoomTrack = () => stream?.getVideoTracks()[0]
+const zoomNow = (t?: MediaStreamTrack) => (t?.getSettings() as { zoom?: number } | undefined)?.zoom
+
+async function readZoom(t: MediaStreamTrack) {
+  const cap = (t.getCapabilities?.() as { zoom?: { min: number; max: number; step?: number } } | undefined)?.zoom
+  const now = zoomNow(t)
+  if (!cap || now === undefined || !(cap.max > cap.min) || !(cap.min > 0)) {
+    camera.zoom = null
+    followZoom(1)
+    return
+  }
+  zoomUnit = cap.min >= 10 ? cap.min : 1
+  camera.zoom = { min: cap.min / zoomUnit, max: Math.min(cap.max / zoomUnit, 10), step: Math.max(0.01, (cap.step ?? 0) / zoomUnit), value: now / zoomUnit }
+  // As last time, so the saved alignment fits.
+  if (Math.abs(camera.zoomOf - camera.zoom.value) > 0.01) await applyZoom(t, camera.zoomOf)
+  followZoom(camera.zoom.value)
+}
+
+async function applyZoom(t: MediaStreamTrack, value: number) {
+  const z = camera.zoom
+  if (!z) return
+  const v = Math.min(z.max, Math.max(z.min, value))
+  await t.applyConstraints({ advanced: [{ zoom: v * zoomUnit } as MediaTrackConstraintSet] }).catch(() => {})
+  // What the camera really does, e.g. in coarser steps.
+  camera.zoom = { ...z, value: (zoomNow(t) ?? v * zoomUnit) / zoomUnit }
+}
+
+/** The alignments move along with the zoom: it enlarges around the middle of the picture. */
+function followZoom(value: number) {
+  const r = value / camera.zoomOf
+  camera.zoomOf = value
+  if (Math.abs(r - 1) < 1e-4) return
+  camera.aligns = Object.fromEntries(Object.entries(camera.aligns).map(([key, st]) => [key, { ...st, align: zoomAlign(st.align, r, st.gw, st.gh) }]))
+  saveCameraSettings()
+}
+
+let zoomWanted: number | null = null
+/** Zooms the camera; while one step is under way only the latest wish counts. */
+export async function setZoom(value: number) {
+  const idle = zoomWanted === null
+  zoomWanted = value
+  if (!idle) return
+  try {
+    for (let v = value; ; v = zoomWanted) {
+      const t = zoomTrack()
+      if (!t || !camera.zoom) return
+      await applyZoom(t, v)
+      if (t !== zoomTrack()) return
+      followZoom(camera.zoom.value)
+      if (zoomWanted === v) return
+    }
+  } finally {
+    zoomWanted = null
+  }
+}
+
+/** Zooms so that the thermal image fills the camera picture: more detail, and nothing missing at the edges. */
+export function fitZoom(frame: Frame, o: Orient, screenAngle: number) {
+  const [vw, vh] = viewSize(frame.width, frame.height, o)
+  const st = current(String(screenAngle), vw, vh)
+  if (st && camera.zoom) return setZoom(camera.zoom.value * zoomToFit(st.align, st.gw, st.gh, vw, vh))
 }
 
 /** Switched off by the user: stays off next time. */
@@ -220,7 +307,7 @@ function current(key: string, vw: number, vh: number): Stored | null {
     const f = g[0] / st.gw
     return { ...st, gw: g[0], gh: g[1], align: { ...st.align, k: st.align.k * f, cx: st.align.cx * f, cy: st.align.cy * f } }
   }
-  return { align: defaultAlign(g[0], g[1], vw, vh, camera.kFactor ?? 1), gw: g[0], gh: g[1], score: 0 }
+  return { align: defaultAlign(g[0], g[1], vw, vh, (camera.kFactor ?? 1) * camera.zoomOf), gw: g[0], gh: g[1], score: 0 }
 }
 
 /** What the renderer needs to draw the camera image, or null when off. */
@@ -245,12 +332,13 @@ export function alignInfo(screenAngle: number) {
     cx: Math.round((a.cx / st.gw) * 1e4) / 1e4,
     cy: Math.round((a.cy / st.gh) * 1e4) / 1e4,
     score: Math.round(st.score * 100) / 100,
+    zoom: camera.zoom ? Math.round(camera.zoom.value * 100) / 100 : undefined,
   }
 }
 
 /** Remembers the scale of a trusted alignment for the next searches. */
 function learnScale(a: Align, gw: number, gh: number, vw: number, vh: number) {
-  const f = a.k / defaultAlign(gw, gh, vw, vh).k
+  const f = a.k / defaultAlign(gw, gh, vw, vh, camera.zoomOf).k
   if (Number.isFinite(f) && f > 0.3 && f < 5) camera.kFactor = f
 }
 
@@ -323,6 +411,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
     kind === 'track' && (!camera.aligns[key] || (st?.score ?? 0) < MIN_SCORE) ? 'full' : kind
   if (k === 'full' && !camera.mountSure) k = 'quarters'
   const before = camera.aligns[key]
+  const { zoomOf: zoom, mount } = camera
   camera.busy = true
   try {
     const res = await runAlign({
@@ -336,10 +425,11 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
       turns: upright && camera.mountSure ? [0] : undefined,
       // Set by hand before: that scale may be just what is wrong, search widely.
       learned: before?.manual ? null : camera.kFactor,
+      zoom,
     })
     const prev = camera.aligns[key]
-    // Moved by hand or reset meanwhile: that counts, not this result.
-    if (prev !== before) return
+    // Moved by hand, reset, turned or zoomed meanwhile: that counts, not this result.
+    if (prev !== before || camera.zoomOf !== zoom || camera.mount !== mount) return
     let found = res.found
     let accepted = false
     if (k === 'quarters' && res.quarters) {

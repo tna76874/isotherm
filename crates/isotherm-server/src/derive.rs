@@ -399,6 +399,7 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
     let has = |f: &str| dir.join(f).exists();
     s.push_str("\n## Files\n\n");
     let files: &[(&str, &str)] = &[
+        ("summary.md", "**The short version** (German): what was said, read and marked, in order of time, with temperatures."),
         ("frames.csv", "**Start here.** One row per thermal frame with everything known about that moment (columns below). Join with other files by `seq` or `time_ms`."),
         ("session.json", "Metadata: name, notes, start/end, `record_every`, halo corrections (`flatfields`), `orientation` (how the image was shown, from frame `from_seq` on)."),
         ("frames.isr", "The thermal frames: raw 16-bit values, °C = raw / 64 − 273.15. Read with `isotherm export` (NumPy/CSV) or the Isotherm viewer."),
@@ -410,7 +411,7 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
         ("camera.mjpg", "The camera pictures: JPEG files one after another."),
         ("analysis.json", "Spots and areas placed in the analysis."),
         ("transcript.json", "What was said, transcribed automatically (Whisper): `tracks[].segments[]` with `start_ms`, `end_ms` (absolute) and `text`. May contain mishearings."),
-        ("ocr.json", "Text read automatically in the camera pictures (Tesseract): `lines[]` per picture (`seq`, `text`, `conf` %, `box` 0..1 of the picture) and `texts[]` (each text once, with all frames it was seen on). May contain misreadings."),
+        ("ocr.json", "Text read automatically in the camera pictures (OCR): `lines[]` per picture (`seq`, `text`, `conf` %, `box` 0..1 of the picture) and `texts[]` (each text once, with all frames it was seen on). May contain misreadings."),
         ("camera.orig.jsonl", "camera.jsonl as recorded, before the overlay was adjusted in the analysis."),
     ];
     for (f, what) in files {
@@ -420,6 +421,20 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
     }
     if fs::read_dir(dir).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("voice-"))).unwrap_or(false) {
         s.push_str("- `voice-<ms>.*`: sound tracks (what was said while measuring), starting at server time <ms>.\n");
+    }
+    let sound = fs::read_dir(dir).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("voice-"))).unwrap_or(false);
+    if (sound && !has("transcript.json")) || (has("camera.mjpg") && !has("ocr.json")) {
+        s.push_str(
+            r#"
+## Not processed yet
+
+Sound not transcribed or pictures not searched for text. This does it for a whole folder of measurements, locally, and writes `summary.md` (it deletes the sound tracks afterwards; add `--ton-behalten` to keep them):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tna76874/isotherm/main/packaging/nachbereiten.sh | sh -s -- FOLDER
+```
+"#,
+        );
     }
     s.push_str(
         r#"

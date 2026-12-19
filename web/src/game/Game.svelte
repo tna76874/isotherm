@@ -6,6 +6,7 @@
 
   import { onMount } from 'svelte'
   import { Renderer } from '../lib/renderer'
+  import { linearScale } from '../lib/colorrange'
   import { lut } from '../lib/palettes'
   import { fromC } from '../lib/protocol'
   import { live, useLive, onFrame } from '../lib/live.svelte'
@@ -422,7 +423,7 @@
       // Hot range: room temperature dark, people glowing.
       const lo = Math.min(live.autoLo, fromC(30))
       const hi = Math.max(live.autoHi, fromC(34))
-      renderer?.draw(v.frame.raw, v.frame.width, v.frame.height, lo, hi, true)
+      renderer?.draw(v.frame.raw, v.frame.width, v.frame.height, linearScale(lo, hi), true)
       onVision(v)
     })
     raf = requestAnimationFrame(tick)

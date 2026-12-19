@@ -1,4 +1,7 @@
-// Telling scenes and sharpness of pictures apart, and cleaning up what OCR read (ocr.svelte.ts).
+// Telling scenes and sharpness of pictures apart, and cleaning up what OCR read. Used by
+// the app (ocr.svelte.ts) and by batch/.
+
+import type { Pixels } from './ppocr.ts'
 
 export interface OcrLine {
   seq: number
@@ -94,4 +97,82 @@ export function mergeTexts(lines: OcrLine[]): OcrText[] {
     } else out.push({ key, text: l.text, conf: l.conf, seqs: [l.seq], first_ms: l.time_ms })
   }
   return out.map(({ key: _, ...t }) => t)
+}
+
+export interface OcrResult {
+  engine: string
+  lang: string
+  created: string
+  /** Pictures in the measurement, scenes found, pictures read. */
+  pictures: number
+  scenes: number
+  read: number
+  lines: OcrLine[]
+  texts: OcrText[]
+}
+
+export function ocrResult(engine: string, n: { pictures: number; scenes: number; read: number }, lines: OcrLine[]): OcrResult {
+  lines.sort((a, b) => a.seq - b.seq)
+  return { engine, lang: 'latin', created: new Date().toISOString(), ...n, lines, texts: mergeTexts(lines) }
+}
+
+/** Pictures looked at for scenes, at most. */
+export const SAMPLE = 800
+/** Long side of the small picture that is looked at. */
+export const SCAN_LONG = 160
+/** Fingerprints further apart than this (of 256 bits): another scene. */
+const SCENE_BITS = 28
+/** A scene is cut after this long anyway (slow pans, a sign coming closer). */
+const SCENE_MS = 5000
+/** Pictures read at most. */
+const MAX_READ = 400
+/** Two pictures of a scene at least this far apart (ms). */
+const APART_MS = 400
+
+type Pic = { seq: number; time_ms: number; width: number; height: number }
+export interface Seen<P extends Pic> {
+  p: P
+  hash: Uint32Array
+  sharp: number
+}
+
+/** Fingerprint and sharpness of a picture, from a small copy of it. */
+export function seen<P extends Pic>(p: P, { data, width: w, height: h, channels: ch }: Pixels): Seen<P> {
+  const g = new Float32Array(w * h)
+  for (let i = 0; i < g.length; i++) g[i] = 0.299 * data[ch * i] + 0.587 * data[ch * i + 1] + 0.114 * data[ch * i + 2]
+  return { p, hash: dhash(g, w, h), sharp: sharpness(g, w, h) }
+}
+
+/** Neighbouring pictures that show the same. */
+export function scenesOf<P extends Pic>(pics: Seen<P>[]): Seen<P>[][] {
+  const out: Seen<P>[][] = []
+  for (const s of pics) {
+    const last = out[out.length - 1]
+    if (last && hamming(last[0].hash, s.hash) <= SCENE_BITS && s.p.time_ms - last[0].p.time_ms < SCENE_MS) last.push(s)
+    else out.push([s])
+  }
+  return out
+}
+
+/** Per scene the sharpest picture (full size if nearly as sharp) and a second one, in time order. */
+export function choose<P extends Pic>(scenes: Seen<P>[][], max = MAX_READ): P[] {
+  const size = (p: Pic) => p.width * p.height
+  const full = scenes.reduce((m, sc) => sc.reduce((n, x) => Math.max(n, size(x.p)), m), 0)
+  const sharpest = (m: Seen<P>[]) => m.reduce((a, b) => (b.sharp > a.sharp ? b : a))
+  const pick = (m: Seen<P>[]) => {
+    const top = sharpest(m), big = m.filter((x) => size(x.p) >= full)
+    const f = big.length ? sharpest(big) : null
+    return f && f.sharp >= top.sharp * 0.7 ? f : top
+  }
+  const first: P[] = [], second: P[] = []
+  for (const sc of scenes) {
+    const one = pick(sc)
+    first.push(one.p)
+    const rest = sc.filter((m) => Math.abs(m.p.time_ms - one.p.time_ms) >= APART_MS)
+    if (rest.length) second.push(pick(rest).p)
+  }
+  /** At most n of them, evenly over the measurement. */
+  const spread = (a: P[], n: number) => (a.length <= n ? a : Array.from({ length: Math.max(0, n) }, (_, i) => a[Math.floor((i * a.length) / n)]))
+  const one = spread(first, max)
+  return [...one, ...spread(second, max - one.length)].sort((a, b) => a.seq - b.seq)
 }

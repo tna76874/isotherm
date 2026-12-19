@@ -22,6 +22,8 @@ export interface AlignJob {
   turns?: number[]
   /** Scale factor learned on this phone (defaultAlign), null: unknown. */
   learned?: number | null
+  /** Zoom of the camera, 1: none. */
+  zoom?: number
 }
 
 export interface AlignResult {
@@ -40,10 +42,10 @@ self.onmessage = (e: MessageEvent<AlignJob>) => {
   let quarters: Found[] | undefined
   let found: Found
   if (j.kind === 'quarters') {
-    quarters = searchQuarters(t, cam, j.gw, j.gh, j.learned ?? null)
+    quarters = searchQuarters(t, cam, j.gw, j.gh, j.learned ?? null, j.zoom)
     found = quarters.reduce((a, b) => (b.score > a.score ? b : a))
   } else if (j.kind === 'full' || !j.start) {
-    found = searchFull(t, cam, j.gw, j.gh, j.turns, j.learned ?? null)
+    found = searchFull(t, cam, j.gw, j.gh, j.turns, j.learned ?? null, j.zoom)
   } else {
     found = refine(t, cam, j.start, j.gw, j.gh, 0.4)
   }

@@ -77,7 +77,12 @@ pub struct Entry {
 }
 
 const ENTRY_LEN: usize = 8 + 4 + 8 + 2 + 2 + 4;
-const INDEX_MAGIC: &[u8; 4] = b"IDX1";
+const INDEX_MAGIC: &[u8; 4] = b"IDX2";
+const HEAD_LEN: usize = 24;
+/// Histogram of all pixels of all frames: steps of 16 raw units (0.25 K).
+const HIST_SHIFT: u32 = 4;
+const HIST_BINS: usize = 1 << (16 - HIST_SHIFT);
+const HIST_LEN: usize = HIST_BINS * 8;
 
 pub struct Index {
     pub width: usize,
@@ -85,6 +90,7 @@ pub struct Index {
     pub entries: Vec<Entry>,
     /// File position after the last complete record read.
     pub scanned: u64,
+    hist: Vec<u64>,
     /// Halo corrections by the first frame they apply to.
     flatfields: Vec<(u32, Arc<FlatField>)>,
 }
@@ -98,6 +104,7 @@ impl Index {
             height: r.height,
             entries: Vec::new(),
             scanned: record::HEADER_LEN,
+            hist: vec![0; HIST_BINS],
             flatfields: Vec::new(),
         })
     }
@@ -108,6 +115,7 @@ impl Index {
         v.sort_by_key(|(s, _)| *s);
         self.flatfields = v;
         self.entries.clear();
+        self.hist.fill(0);
         self.scanned = record::HEADER_LEN;
     }
 
@@ -121,6 +129,9 @@ impl Index {
         while let Some(raw) = record::read_raw(&mut r)? {
             let frame = self.frame_of(&raw, true)?;
             let s = frame.stats();
+            for &v in frame.raw.iter() {
+                self.hist[(v >> HIST_SHIFT) as usize] += 1;
+            }
             self.entries.push(Entry {
                 offset: self.scanned,
                 seq: raw.seq,
@@ -160,11 +171,14 @@ impl Index {
     /// The index as bytes (index.bin), valid for a file of `file_len`
     /// bytes with `flatfields` corrections.
     pub fn to_bytes(&self, file_len: u64, flatfields: usize) -> Vec<u8> {
-        let mut w = Vec::with_capacity(24 + self.entries.len() * ENTRY_LEN);
+        let mut w = Vec::with_capacity(HEAD_LEN + HIST_LEN + self.entries.len() * ENTRY_LEN);
         w.extend_from_slice(INDEX_MAGIC);
         w.extend_from_slice(&file_len.to_le_bytes());
         w.extend_from_slice(&self.scanned.to_le_bytes());
         w.extend_from_slice(&(flatfields as u32).to_le_bytes());
+        for h in &self.hist {
+            w.extend_from_slice(&h.to_le_bytes());
+        }
         for e in &self.entries {
             w.extend_from_slice(&e.offset.to_le_bytes());
             w.extend_from_slice(&e.seq.to_le_bytes());
@@ -179,7 +193,7 @@ impl Index {
     /// Takes the entries from index.bin if it fits the file; false otherwise.
     pub fn load_bytes(&mut self, b: &[u8], file_len: u64, flatfields: usize) -> bool {
         let ok = (|| {
-            if b.len() < 24 || &b[0..4] != INDEX_MAGIC {
+            if b.len() < HEAD_LEN + HIST_LEN || &b[0..4] != INDEX_MAGIC {
                 return None;
             }
             let len = u64::from_le_bytes(b[4..12].try_into().ok()?);
@@ -188,7 +202,9 @@ impl Index {
             if len != file_len || ffs != flatfields {
                 return None;
             }
-            let entries = b[24..]
+            let (hist, entries) = b[HEAD_LEN..].split_at(HIST_LEN);
+            let hist = hist.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
+            let entries = entries
                 .chunks_exact(ENTRY_LEN)
                 .map(|c| Entry {
                     offset: u64::from_le_bytes(c[0..8].try_into().unwrap()),
@@ -199,16 +215,37 @@ impl Index {
                     mean: f32::from_le_bytes(c[24..28].try_into().unwrap()),
                 })
                 .collect();
-            Some((entries, scanned))
+            Some((entries, scanned, hist))
         })();
         match ok {
-            Some((entries, scanned)) => {
+            Some((entries, scanned, hist)) => {
                 self.entries = entries;
+                self.hist = hist;
                 self.scanned = scanned;
                 true
             }
             None => false,
         }
+    }
+}
+
+impl Index {
+    /// Temperature (°C) below which the share `p` of all pixels of all frames lies.
+    pub fn percentile(&self, p: f64) -> Option<f32> {
+        let total: u64 = self.hist.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        let target = p * total as f64;
+        let mut acc = 0f64;
+        for (i, &n) in self.hist.iter().enumerate() {
+            if n > 0 && acc + n as f64 >= target {
+                let part = ((target - acc) / n as f64).clamp(0.0, 1.0);
+                return Some((((i as f64 + part) * (1 << HIST_SHIFT) as f64) / 64.0 - 273.15) as f32);
+            }
+            acc += n as f64;
+        }
+        None
     }
 }
 
@@ -222,12 +259,18 @@ pub struct Timeline {
     pub min: Vec<f32>,
     pub max: Vec<f32>,
     pub mean: Vec<f32>,
+    /// 1st, 25th, 75th and 99th percentile of all pixels of all frames, °C
+    /// (for the colour scale).
+    pub spread: Option<[f32; 4]>,
 }
 
 pub fn timeline(idx: &Index, max: usize) -> Timeline {
     let n = idx.entries.len();
     let per = n.div_ceil(max.max(1)).max(1);
-    let mut t = Timeline { frames: n, index: vec![], time_ms: vec![], min: vec![], max: vec![], mean: vec![] };
+    let mut t = Timeline { frames: n, index: vec![], time_ms: vec![], min: vec![], max: vec![], mean: vec![], spread: None };
+    if let [Some(a), Some(b), Some(c), Some(d)] = [0.01, 0.25, 0.75, 0.99].map(|p| idx.percentile(p)) {
+        t.spread = Some([a, b, c, d]);
+    }
     for (b, chunk) in idx.entries.chunks(per).enumerate() {
         t.index.push(b * per);
         t.time_ms.push(chunk[0].time_ms);

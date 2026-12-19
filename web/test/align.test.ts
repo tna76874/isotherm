@@ -2,7 +2,7 @@
 // Run: npm test (node's built-in runner, TypeScript stripped by node).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cameraPyramid, refine, searchFull, thermalGrad, type Align } from '../src/lib/align.ts'
+import { cameraPyramid, refine, searchFull, thermalGrad, uvMatrix, zoomAlign, zoomToFit, type Align } from '../src/lib/align.ts'
 
 // Random seeded scene: rectangles and discs with a "visible" and a "thermal" value each.
 function rng(seed: number) {
@@ -89,3 +89,12 @@ test('uses a known quarter turn', () => check(8, { k: 0.75, rot: -Math.PI / 2, c
 // The mounting is known by then (the app sets it), so only the upright case is searched.
 test('finds a much narrower phone camera', () => check(3, { k: 1.75, rot: 0.01, cx: 160, cy: 118 }, 320, 240, [0]))
 test('finds a narrower phone camera, portrait', () => check(6, { k: 1.45, rot: -0.02, cx: 125, cy: 165 }, 240, 320, [0]))
+
+test('zoom to fit: the whole thermal image lies just inside the camera picture', () => {
+  for (const a of [{ k: 0.7, rot: 0.05, cx: 150, cy: 130 }, { k: 2.4, rot: 0, cx: 170, cy: 110 }]) {
+    const z = zoomToFit(a, 320, 240, 256, 192)
+    const { A, b } = uvMatrix(zoomAlign(a, z, 320, 240), 320, 240, 256, 192)
+    const edge = Math.max(...[[0, 0], [1, 0], [0, 1], [1, 1]].flatMap(([x, y]) => [A[0] * x + A[2] * y + b[0], A[1] * x + A[3] * y + b[1]].map((v) => Math.abs(v - 0.5) * 2)))
+    assert.ok(Math.abs(edge - 0.94) < 1e-6, `${edge}`)
+  }
+})

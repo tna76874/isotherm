@@ -9,6 +9,7 @@
 
 import { store, type Marker } from './api'
 import type { TranscribeMsg } from './transcribe.worker'
+import { understood } from './whisper'
 
 export const MODELS = [
   { id: 'onnx-community/whisper-base', label: 'Schnell (≈ 80 MB)' },
@@ -142,7 +143,7 @@ export async function transcribeSession(id: string, markers: Marker[]): Promise<
       t.created = new Date().toISOString()
       // Saved after every track: a long job that is cut off keeps what it has.
       await store.putFile(id, 'transcript.json', JSON.stringify(t, null, 2))
-      if (tx.deleteAudio) {
+      if (tx.deleteAudio && understood(track.segments)) {
         await store.deleteAudio(id, m.audio!)
         deleted.push(m.audio!)
       }

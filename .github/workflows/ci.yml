@@ -22,6 +22,10 @@ jobs:
           npm --prefix web test
           npm --prefix web run build
           npm --prefix web run build:game
+      - name: Batch tool
+        run: |
+          npm --prefix batch ci --ignore-scripts
+          npm --prefix batch test
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android

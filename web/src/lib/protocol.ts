@@ -39,6 +39,9 @@ export interface Stats {
   /** 1st/99th percentile, used for a stable automatic range. */
   p1: number
   p99: number
+  /** Quartiles: the middle half of the values lies in between. */
+  p25: number
+  p75: number
 }
 
 export function stats(f: Frame): Stats {
@@ -73,5 +76,7 @@ export function stats(f: Frame): Stats {
     meanRaw: sum / raw.length,
     p1: pct(0.01),
     p99: pct(0.99),
+    p25: pct(0.25),
+    p75: pct(0.75),
   }
 }

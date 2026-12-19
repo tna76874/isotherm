@@ -206,6 +206,7 @@ test: setup $(WEB_STAMP) $(GAME_STAMP) ## Alle Tests und Prüfungen
 	cargo test --quiet $(FEATURES)
 	cd web && npm run check
 	cd web && npm test
+	cd batch && { [ -d node_modules ] || npm ci --ignore-scripts --no-audit --no-fund; } && npm test
 	@printf "$(G)✓ Alle Tests bestanden.$(N)\n"
 
 .PHONY: fmt

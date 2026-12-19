@@ -20,21 +20,10 @@
 
 import { store } from './api'
 import type { CameraPic } from './camrec.svelte'
+import { OCR_ENGINE } from './ppocr'
 import type { PpocrMsg, ReadLine } from './ppocr.worker'
-import { dhash, hamming, mergeTexts, plausible, sharpness, type OcrLine, type OcrText } from './ocrscan'
-export type { OcrLine, OcrText }
-
-export interface OcrResult {
-  engine: string
-  lang: string
-  created: string
-  /** Pictures in the measurement, scenes found, pictures read. */
-  pictures: number
-  scenes: number
-  read: number
-  lines: OcrLine[]
-  texts: OcrText[]
-}
+import { SAMPLE, SCAN_LONG, choose, ocrResult, plausible, scenesOf, seen, type OcrLine, type OcrResult, type OcrText, type Seen } from './ocrscan'
+export type { OcrLine, OcrResult, OcrText }
 
 export const ocr = $state({ busy: false, status: '', progress: null as number | null, error: '', cancel: false })
 
@@ -47,18 +36,8 @@ export async function loadOcr(id: string): Promise<OcrResult | null> {
   }
 }
 
-const SAMPLE = 800
-/** Fingerprints further apart than this (of 256 bits): another scene. */
-const SCENE_BITS = 28
-/** A scene is cut after this long anyway (slow pans, a sign coming closer). */
-const SCENE_MS = 5000
-/** Pictures read at most. */
-const MAX_READ = 400
-/** Two pictures of a scene at least this far apart (ms). */
-const APART_MS = 400
-
-/** Grey pixels of a picture with its long side at `long`. */
-async function grayOf(id: string, p: CameraPic, long: number) {
+/** Pixels of a picture with its long side at `long`. */
+async function smallOf(id: string, p: CameraPic, long: number) {
   const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
   const s = Math.min(1, long / Math.max(p.width, p.height))
   const w = Math.max(9, Math.round(p.width * s)), h = Math.max(8, Math.round(p.height * s))
@@ -67,10 +46,7 @@ async function grayOf(id: string, p: CameraPic, long: number) {
   const ctx = c.getContext('2d', { willReadFrequently: true })!
   ctx.drawImage(bmp, 0, 0)
   bmp.close()
-  const px = ctx.getImageData(0, 0, w, h).data
-  const g = new Float32Array(w * h)
-  for (let i = 0; i < g.length; i++) g[i] = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2]
-  return { g, w, h }
+  return { data: ctx.getImageData(0, 0, w, h).data, width: w, height: h, channels: 4 as const }
 }
 
 /** One reader with its own copy of the networks. */
@@ -113,42 +89,19 @@ export async function ocrSession(id: string, index: Map<number, CameraPic>): Pro
   try {
     // Own pictures only (a frame that refers to a neighbour's shows the same).
     const pics = [...index.values()].filter((p) => !p.dt_ms).sort((a, b) => a.seq - b.seq)
-    const full = pics.reduce((m, p) => Math.max(m, p.width * p.height), 0)
     const step = Math.max(1, Math.ceil(pics.length / SAMPLE))
-    type Seen = { p: CameraPic; hash: Uint32Array; sharp: number }
-    const scenes: { hash: Uint32Array; t: number; members: Seen[] }[] = []
+    const all: Seen<CameraPic>[] = []
     for (let i = 0; i < pics.length; i += step) {
       if (ocr.cancel) return null
-      const p = pics[i]
-      const { g, w, h } = await grayOf(id, p, 160)
-      const s: Seen = { p, hash: dhash(g, w, h), sharp: sharpness(g, w, h) }
-      const last = scenes[scenes.length - 1]
-      if (last && hamming(last.hash, s.hash) <= SCENE_BITS && p.time_ms - last.t < SCENE_MS) last.members.push(s)
-      else scenes.push({ hash: s.hash, t: p.time_ms, members: [s] })
+      all.push(seen(pics[i], await smallOf(id, pics[i], SCAN_LONG)))
       if (i % (step * 20) === 0) {
         ocr.status = `Bilder sichten: ${Math.min(i + step, pics.length)} von ${pics.length} …`
         ocr.progress = (0.3 * i) / pics.length
         await tick()
       }
     }
-    // Per scene the sharpest picture (full size if nearly as sharp), then a second one.
-    const pick = (m: Seen[]) => {
-      const top = m.reduce((a, b) => (b.sharp > a.sharp ? b : a))
-      const fullOnes = m.filter((x) => x.p.width * x.p.height >= full)
-      const f = fullOnes.length ? fullOnes.reduce((a, b) => (b.sharp > a.sharp ? b : a)) : null
-      return f && f.sharp >= top.sharp * 0.7 ? f : top
-    }
-    const first: CameraPic[] = [], second: CameraPic[] = []
-    for (const sc of scenes) {
-      const one = pick(sc.members)
-      first.push(one.p)
-      const rest = sc.members.filter((m) => Math.abs(m.p.time_ms - one.p.time_ms) >= APART_MS)
-      if (rest.length) second.push(pick(rest).p)
-    }
-    /** At most n of them, evenly over the measurement. */
-    const spread = (a: CameraPic[], n: number) => (a.length <= n ? a : Array.from({ length: Math.max(0, n) }, (_, i) => a[Math.floor((i * a.length) / n)]))
-    const one = spread(first, MAX_READ)
-    const toRead = [...one, ...spread(second, MAX_READ - one.length)].sort((a, b) => a.seq - b.seq)
+    const scenes = scenesOf(all)
+    const toRead = choose(scenes)
     const lines: OcrLine[] = []
     if (toRead.length) {
       ocr.status = 'Texterkennung wird geladen (einmalig ≈ 13 MB) …'
@@ -176,16 +129,7 @@ export async function ocrSession(id: string, index: Map<number, CameraPic>): Pro
       if (ocr.cancel) return null
       lines.sort((a, b) => a.seq - b.seq)
     }
-    const result: OcrResult = {
-      engine: 'PP-OCRv5 (PaddleOCR)',
-      lang: 'latin',
-      created: new Date().toISOString(),
-      pictures: pics.length,
-      scenes: scenes.length,
-      read: toRead.length,
-      lines,
-      texts: mergeTexts(lines),
-    }
+    const result = ocrResult(OCR_ENGINE, { pictures: pics.length, scenes: scenes.length, read: toRead.length }, lines)
     await store.putFile(id, 'ocr.json', JSON.stringify(result, null, 2))
     ocr.status = `Fertig: ${result.texts.length} Texte auf ${new Set(lines.map((l) => l.seq)).size} Bildern (${pics.length} Bilder, ${scenes.length} Szenen, ${toRead.length} gelesen).`
     ocr.progress = 1

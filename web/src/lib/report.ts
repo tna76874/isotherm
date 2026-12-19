@@ -16,7 +16,7 @@ import { loadCameraPic, type CameraPic } from './camrec.svelte'
 import { kindLabel } from './format'
 import type { OcrResult } from './ocr.svelte'
 import { compose, invert, toSensor, uvAffine, viewSize, type Orient } from './orient'
-import { sessionRange } from './colorrange'
+import { scalePos, sessionScale, smartScale, squeezed, type Scale } from './colorrange'
 import { cssGradient, lut } from './palettes'
 import { toC, type Frame } from './protocol'
 import type { Transcript } from './transcribe.svelte'
@@ -67,18 +67,18 @@ async function jpeg(c: OffscreenCanvas, q = 0.88) {
 
 /** Thermal frame in colour, upright, with a caption line. */
 /** range: the same for all pictures of the report, so their colours compare. */
-function thermal(f: Frame, o: Orient, palette: string, range: { lo: number; hi: number } | null) {
+function thermal(f: Frame, o: Orient, palette: string, range: Scale | null) {
   const [vw, vh] = viewSize(f.width, f.height, o)
   const sorted = Uint16Array.from(f.raw).sort()
-  const lo = range?.lo ?? sorted[Math.floor(sorted.length * 0.01)]
-  const hi = range?.hi ?? Math.max(lo + 1, sorted[Math.floor(sorted.length * 0.99)])
+  const q = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]
+  const scale = range ?? smartScale({ min: q(0), max: q(1), p1: q(0.01), p25: q(0.25), p75: q(0.75), p99: q(0.99) })
   const pal = lut(palette)
   const img = new ImageData(vw, vh)
   for (let y = 0; y < vh; y++)
     for (let x = 0; x < vw; x++) {
       const [sx, sy] = toSensor(x, y, f.width, f.height, o)
       const v = f.raw[sy * f.width + sx]
-      const k = Math.max(0, Math.min(255, Math.round(((v - lo) / (hi - lo)) * 255))) * 4
+      const k = Math.round(scalePos(scale, v) * 255) * 4
       const i = (y * vw + x) * 4
       img.data[i] = pal[k]
       img.data[i + 1] = pal[k + 1]
@@ -221,7 +221,8 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
   const { meta } = r
   const files: ZipEntry[] = []
   const ms = moments(r)
-  const range = sessionRange(r.timeline)
+  const range = sessionScale(r.timeline)
+  const usual = range && squeezed(range) ? `Gleichmäßig von ${toC(range.a).toFixed(1)} bis ${toC(range.b).toFixed(1)} °C, Kälteres und Heißeres gestaucht.` : ''
   // Pictures of the key moments.
   for (const [i, m] of ms.entries()) {
     r.onProgress(`Bilder: ${i + 1} von ${ms.length} …`)
@@ -287,7 +288,7 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
   } else h += `<p>Keine Markierungen, kein Ton, kein Text erkannt.</p>`
   h += `<h2>Bilder</h2>`
   if (range)
-    h += `<p class="sub">Gleiche Farben in allen Bildern: ${toC(range.lo).toFixed(1)} °C <span style="display:inline-block;width:180px;height:12px;vertical-align:middle;border-radius:3px;background:${cssGradient(r.palette).replace('to top', 'to right')}"></span> ${toC(range.hi).toFixed(1)} °C</p>`
+    h += `<p class="sub">Gleiche Farben in allen Bildern: ${toC(range.lo).toFixed(1)} °C <span style="display:inline-block;width:180px;height:12px;vertical-align:middle;border-radius:3px;background:${cssGradient(r.palette).replace('to top', 'to right')}"></span> ${toC(range.hi).toFixed(1)} °C. ${usual}</p>`
   for (const [i, m] of ms.entries()) {
     if (!m.files) continue
     h += `<div class="moment" id="m${i + 1}"><b>${i + 1}. ${esc(m.title)}</b><div class="sub">${esc(m.caption ?? '')}</div><div class="imgs">${img(m.files.thermal, 'Wärmebild')}${img(m.files.overlay, 'Überlagert')}${img(m.files.camera, 'Kamerabild')}</div></div>`
@@ -313,7 +314,7 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
   md += `Zeiten: Uhrzeit (Minute seit Beginn). Alle Zeitstempel in daten/ sind ms seit 1970 auf derselben Uhr.\n\n`
   for (const e of ev) md += `- ${clock(e.t)} (${since(e.t, meta.started_ms)}) **${e.kind}:** ${e.text}${e.moment?.files ? ` → Bild ${ms.indexOf(e.moment) + 1}` : ''}\n`
   md += `\n## Bilder\n\n`
-  if (range) md += `Farbskala in allen Bildern gleich: ${toC(range.lo).toFixed(1)} … ${toC(range.hi).toFixed(1)} °C.\n\n`
+  if (range) md += `Farbskala in allen Bildern gleich: ${toC(range.lo).toFixed(1)} … ${toC(range.hi).toFixed(1)} °C. ${usual}\n\n`
   for (const [i, m] of ms.entries()) {
     if (!m.files) continue
     md += `### ${i + 1}. ${m.title}\n\n${m.caption}\n\n`

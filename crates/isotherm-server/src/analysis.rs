@@ -260,6 +260,9 @@ mod tests {
         // A second index from the cache file gives the same entries.
         let reopened = Index::open(&session::session_dir(&tmp, &id).unwrap()).unwrap();
         assert_eq!(reopened.entries.len(), 50);
+        let (a, b) = (t.spread.unwrap(), timeline(&reopened, 10).spread.unwrap());
+        assert_eq!(a, b);
+        assert!(a[0] >= t.min.iter().cloned().fold(f32::MAX, f32::min) - 0.3 && a.windows(2).all(|w| w[0] <= w[1]), "{a:?}");
 
         let mut tar = Vec::new();
         write_tar(&session::session_dir(&tmp, &id).unwrap(), &mut tar).unwrap();

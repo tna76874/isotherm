@@ -302,8 +302,10 @@ export function searchFull(
   turns: number[] = [0, 1, 2, 3],
   /** Scale factor learned on this phone (see defaultAlign); null: not known yet. */
   learned: number | null = null,
+  /** Zoom of the camera (1: none). */
+  zoom = 1,
 ): Found {
-  const base = defaultAlign(camW, camH, t.w * 2, t.h * 2, learned ?? 1)
+  const base = defaultAlign(camW, camH, t.w * 2, t.h * 2, (learned ?? 1) * zoom)
   // Unknown phone: the picture a web view gets can be cropped or zoomed, so up
   // to 2.6× of the guess from the fields of view; hardly wider than the guess,
   // since phone main cameras see at most ~80°. Known: close to what was found.
@@ -397,13 +399,31 @@ export function refine(t: Grad, cam: Pyramid, start: Align, camW: number, camH: 
  * camera image against the thermal view), to find out how the thermal camera
  * is mounted and whether that is clear.
  */
-export function searchQuarters(t: Grad, cam: Pyramid, camW: number, camH: number, learned: number | null = null): Found[] {
-  return [0, 1, 2, 3].map((q) => searchFull(t, cam, camW, camH, [q], learned))
+export function searchQuarters(t: Grad, cam: Pyramid, camW: number, camH: number, learned: number | null = null, zoom = 1): Found[] {
+  return [0, 1, 2, 3].map((q) => searchFull(t, cam, camW, camH, [q], learned, zoom))
 }
 
 /** Camera edges at the blur levels the search uses. */
 export function cameraPyramid(gray: Float32Array, w: number, h: number, f: number): Pyramid {
   return { coarse: cameraGrad(gray, w, h, 3), fine: cameraGrad(gray, w, h, 1), f }
+}
+
+/** The alignment after the camera zoomed by `r` (2: twice as large), around the middle of its picture. */
+export const zoomAlign = (a: Align, r: number, camW: number, camH: number): Align => ({
+  k: a.k * r,
+  rot: a.rot,
+  cx: camW / 2 + (a.cx - camW / 2) * r,
+  cy: camH / 2 + (a.cy - camH / 2) * r,
+})
+
+/**
+ * How much further the camera can zoom in (or, below 1, has to zoom out) until
+ * the thermal image just fits into its picture, with a small margin.
+ */
+export function zoomToFit(a: Align, camW: number, camH: number, tw: number, th: number): number {
+  const c = Math.abs(Math.cos(a.rot)) * a.k, s = Math.abs(Math.sin(a.rot)) * a.k
+  const x = Math.abs(a.cx - camW / 2) + (c * tw + s * th) / 2, y = Math.abs(a.cy - camH / 2) + (s * tw + c * th) / 2
+  return 0.94 / Math.max(x / (camW / 2), y / (camH / 2))
 }
 
 /**

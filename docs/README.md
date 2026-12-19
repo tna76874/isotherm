@@ -15,6 +15,11 @@ synthetische Stimme, nachgestellte Sensorwerte), nicht aus einer echten Messung.
 | <img src="bilder/handy-ueberblenden.png" width="300" alt="Überblenden durch Wischen"> | <img src="bilder/handy-ausrichten.png" width="300" alt="Kamerabild auf das Wärmebild schieben"> |
 | Rechts im Bild hoch oder runter wischen. | Ein Finger schiebt, zwei Finger zoomen und drehen. Weißer Rahmen: Wärmebild. |
 
+| Alle Optionen: Kamera | Anzeige |
+|---|---|
+| <img src="bilder/handy-optionen.png" width="300" alt="Reiter Kamera mit Feinjustage"> | <img src="bilder/handy-anzeige.png" width="300" alt="Farben und Darstellung"> |
+| „Mehr Optionen“: Reiter unten, das Bild bleibt sichtbar. | Farben und Darstellung. |
+
 ## Live am PC, alle Optionen
 
 ![Live-Ansicht mit allen Optionen](bilder/pc-live.png)

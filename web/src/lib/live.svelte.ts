@@ -1,5 +1,6 @@
 // The live WebSocket stream, opened while a view that shows it is mounted.
 
+import type { Spread } from './colorrange'
 import { parseFrame, stats as frameStats, fromC, type Frame, type Stats } from './protocol'
 
 const MIN_SPAN = 64 // 1 K
@@ -12,7 +13,9 @@ export const live = $state<{
   /** Smoothed 1st/99th percentile, for the automatic colour range. */
   autoLo: number
   autoHi: number
-}>({ frame: null, stats: null, ws: 'closed', fps: 0, autoLo: fromC(15), autoHi: fromC(35) })
+  /** Smoothed spread of the values, for the colour scale that squeezes outliers. */
+  spread: Spread
+}>({ frame: null, stats: null, ws: 'closed', fps: 0, autoLo: fromC(15), autoHi: fromC(35), spread: { min: fromC(15), max: fromC(35), p1: fromC(16), p25: fromC(20), p75: fromC(25), p99: fromC(34) } })
 
 type Listener = (f: Frame, s: Stats) => void
 const listeners = new Set<Listener>()
@@ -50,6 +53,9 @@ function connect() {
     first = false
     live.autoLo += (a - live.autoLo) * k
     live.autoHi += (b - live.autoHi) * k
+    const fresh: Spread = { min: s.min.raw, max: s.max.raw, p1: s.p1, p25: s.p25, p75: s.p75, p99: s.p99 }
+    const was = live.spread
+    live.spread = Object.fromEntries(Object.entries(fresh).map(([n, v]) => [n, was[n as keyof Spread] + (v - was[n as keyof Spread]) * k])) as unknown as Spread
     live.frame = f
     live.stats = s
     for (const l of listeners) l(f, s)

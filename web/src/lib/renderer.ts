@@ -4,6 +4,7 @@
 // thermal image.
 
 import type { Orient } from './orient'
+import type { Scale } from './colorrange'
 
 const VS = `#version 300 es
 in vec2 a_pos;
@@ -20,8 +21,9 @@ uniform usampler2D u_raw;
 uniform sampler2D u_lut;
 uniform sampler2D u_cam;
 uniform vec2 u_size;
-uniform float u_lo;
-uniform float u_hi;
+// Colour scale, see colorrange.ts: lo, hi, a, b and the parts outside a…b.
+uniform vec4 u_range;
+uniform vec4 u_tails; // below, above, wBelow, wAbove
 uniform bool u_smooth;
 uniform bool u_flip;
 uniform int u_turn;
@@ -39,6 +41,20 @@ out vec4 o;
 float px(ivec2 p) {
   p = clamp(p, ivec2(0), ivec2(u_size) - 1);
   return float(texelFetch(u_raw, p, 0).r);
+}
+
+float squeeze(float x, float w) {
+  return w > 0.0 ? w * log(1.0 + x / w) : x;
+}
+
+// Place on the palette, 0..1 (scalePos in colorrange.ts).
+float place(float v) {
+  v = clamp(v, u_range.x, u_range.y);
+  float span = u_range.w - u_range.z;
+  float y = v - u_range.z;
+  if (v < u_range.z) y = -squeeze(u_range.z - v, u_tails.z);
+  else if (v > u_range.w) y = span + squeeze(v - u_range.w, u_tails.w);
+  return (y + u_tails.x) / max(u_tails.x + span + u_tails.y, 1.0);
 }
 
 float luma(vec2 uv) {
@@ -70,7 +86,7 @@ void main() {
   } else {
     v = px(ivec2(floor(s * u_size)));
   }
-  float t = clamp((v - u_lo) / max(u_hi - u_lo, 1.0), 0.0, 1.0);
+  float t = clamp(place(v), 0.0, 1.0);
   vec3 heat = texture(u_lut, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;
 
   if (u_camMode != 0) {
@@ -129,7 +145,7 @@ export class Renderer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link')
     gl.useProgram(prog)
     for (const n of [
-      'u_raw', 'u_lut', 'u_cam', 'u_size', 'u_lo', 'u_hi', 'u_smooth', 'u_flip', 'u_turn',
+      'u_raw', 'u_lut', 'u_cam', 'u_size', 'u_range', 'u_tails', 'u_smooth', 'u_flip', 'u_turn',
       'u_camMode', 'u_camStrength', 'u_camA', 'u_camB', 'u_camTexel', 'u_stage',
     ])
       this.u[n] = gl.getUniformLocation(prog, n)
@@ -171,8 +187,7 @@ export class Renderer {
     raw: Uint16Array,
     w: number,
     h: number,
-    lo: number,
-    hi: number,
+    s: Scale,
     smooth: boolean,
     o: Orient = { flip: false, turn: 0 },
     cam: CameraOverlay | null = null,
@@ -197,8 +212,8 @@ export class Renderer {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED_INTEGER, gl.UNSIGNED_SHORT, raw)
     }
     gl.uniform2f(this.u.u_size, w, h)
-    gl.uniform1f(this.u.u_lo, lo)
-    gl.uniform1f(this.u.u_hi, hi)
+    gl.uniform4f(this.u.u_range, s.lo, s.hi, s.a, s.b)
+    gl.uniform4f(this.u.u_tails, s.below, s.above, s.wBelow, s.wAbove)
     gl.uniform1i(this.u.u_smooth, smooth ? 1 : 0)
     gl.uniform1i(this.u.u_flip, o.flip ? 1 : 0)
     gl.uniform1i(this.u.u_turn, o.turn)

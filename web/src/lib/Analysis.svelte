@@ -5,7 +5,7 @@
   import { loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
   import { orientOf, quarter, type Orient } from './orient'
   import { IDENTITY, applyFix, autoAlign, corrected as withFix, dragged, makeFix, nudge, rewrite, stageZoom, type Fix, type Gesture } from './realign'
-  import { sessionRange } from './colorrange'
+  import { sessionScale, smartScale } from './colorrange'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
@@ -577,11 +577,18 @@
       : null,
   )
   let showSpots = $state<boolean>(view.showSpots ?? true)
-  /** session: one scale for the whole measurement (same colour, same temperature); frame: per frame (1st/99th percentile). */
-  let rangeMode = $state<'frame' | 'session'>('session')
-  const fixedRange = $derived(rangeMode === 'session' ? sessionRange(timeline) : null)
-  const lo = $derived(fixedRange?.lo ?? stats?.p1 ?? fromC(15))
-  const hi = $derived(fixedRange?.hi ?? Math.max(stats?.p99 ?? fromC(35), (stats?.p1 ?? 0) + 64))
+  /**
+   * session: one scale for the whole measurement (same colour, same
+   * temperature), outliers squeezed; even: the same without squeezing; frame:
+   * a scale per frame.
+   */
+  let rangeMode = $state<'frame' | 'session' | 'even'>('session')
+  const colors = $derived(
+    (rangeMode !== 'frame' ? sessionScale(timeline, rangeMode === 'even') : null) ??
+      (stats
+        ? smartScale({ ...stats, min: stats.min.raw, max: stats.max.raw })
+        : smartScale({ min: fromC(15), max: fromC(35), p1: fromC(16), p25: fromC(20), p75: fromC(25), p99: fromC(34) })),
+  )
 
   // --- regions -------------------------------------------------------------------
   const regionsKey = $derived(JSON.stringify({ r: regions.map(({ kind, x, y, r, w, h, follow }) => ({ kind, x, y, r, w, h, follow })), from, to, corrected }))
@@ -875,6 +882,7 @@
             </select>
             <select bind:value={rangeMode} title="Farbbereich">
               <option value="session">Farben fest (ganze Messung)</option>
+              <option value="even">Farben fest, gleichmäßig (nicht gestaucht)</option>
               <option value="frame">Farben je Bild (mehr Kontrast)</option>
             </select>
             <button onclick={snapshot} disabled={camShow && camEdit} title="Bild als PNG (Taste P)">Foto</button>
@@ -884,8 +892,7 @@
             <Viewer
               {frame}
               {stats}
-              {lo}
-              {hi}
+              {colors}
               {palette}
               {smooth}
               {flip}

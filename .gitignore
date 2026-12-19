@@ -16,3 +16,5 @@ android/.kotlin/
 flatpak-build/
 flatpak-repo/
 *.flatpak
+batch/node_modules/
+isotherm-werkzeug/

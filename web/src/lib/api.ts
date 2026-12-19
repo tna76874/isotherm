@@ -69,6 +69,8 @@ export interface Timeline {
   min: number[]
   max: number[]
   mean: number[]
+  /** 1st, 25th, 75th and 99th percentile of all pixels of all frames, °C. */
+  spread?: [number, number, number, number] | null
 }
 
 export interface TrackRoi {

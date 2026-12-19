@@ -5,6 +5,9 @@
   import TimeChart, { type ChartSeries } from './TimeChart.svelte'
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
+  import { linearScale, smartScale } from './colorrange'
+  import { layout } from './layout.svelte'
+  import Section from './Section.svelte'
   import { toC, fromC } from './protocol'
   import { api, type Marker, type CalibrationReport } from './api'
   import { live, useLive, onFrame } from './live.svelte'
@@ -23,6 +26,8 @@
     thermalOrient,
     turnMount,
     needsAlign,
+    fitZoom,
+    setZoom,
     overlay,
     align as alignCamera,
     nudge,
@@ -52,7 +57,23 @@
   onMount(() => useLive())
 
   /** Wide screen: side panel with all sections open; phones open only the important ones. */
-  const wide = window.matchMedia('(min-width: 821px)').matches
+  // --- options: tabs on phones, side column otherwise ------------------------------
+  const TABS = [
+    { id: 'messung', label: 'Messung', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 5.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z' },
+    { id: 'punkte', label: 'Punkte', icon: 'M12 2v5M12 17v5M2 12h5M17 12h5M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z' },
+    { id: 'anzeige', label: 'Anzeige', icon: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5' },
+    { id: 'kamera', label: 'Kamera', icon: 'M3 8h4l2-3h6l2 3h4v11H3ZM12 9.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z' },
+    { id: 'mehr', label: 'Mehr', icon: 'M5 12h.01M12 12h.01M19 12h.01' },
+  ]
+  let tab = $state(TABS.find((t) => t.id === localStorage.getItem('isotherm.tab'))?.id ?? 'messung')
+  let optionsEl = $state<HTMLElement>()
+  function showTab(id: string) {
+    tab = id
+    localStorage.setItem('isotherm.tab', id)
+    optionsEl?.scrollTo({ top: 0 })
+    // The drawing tools belong to their tab.
+    if (id !== 'punkte') tool = null
+  }
 
   // --- view settings (kept in localStorage) ----------------------------------
   const saved = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
@@ -63,12 +84,14 @@
   /** Turn the thermal image with the phone so it stays upright (like the camera image). */
   let follow = $state<boolean>(saved.follow ?? inAndroidApp())
   let autoRange = $state<boolean>(saved.autoRange ?? true)
+  /** Squeeze very hot and cold spots, so the usual range keeps its colours. */
+  let squeeze = $state<boolean>(saved.squeeze ?? true)
   let manualLo = $state<number>(saved.manualLo ?? 15)
   let manualHi = $state<number>(saved.manualHi ?? 35)
   $effect(() => {
     localStorage.setItem(
       'isotherm.view',
-      JSON.stringify({ palette, smooth, flip, follow, showSpots, autoRange, manualLo, manualHi }),
+      JSON.stringify({ palette, smooth, flip, follow, showSpots, autoRange, squeeze, manualLo, manualHi }),
     )
   })
 
@@ -119,6 +142,13 @@
   $effect(() => {
     if (!camOverlay) aligning = false
   })
+  // Zoomed: the camera picture covers another area, show all of it again.
+  $effect(() => {
+    void camera.zoomOf
+    untrack(() => {
+      if (aligning && camOverlay) stage = zoomFor({ M: camOverlay.A, m: camOverlay.b })
+    })
+  })
   const camGesture = (g: Gesture) => {
     if (frame) moveCamera(frame, view, sensors.screenAngle, g)
   }
@@ -155,12 +185,17 @@
     return () => clearInterval(t)
   })
 
-  const lo = $derived(autoRange ? live.autoLo : fromC(Math.min(manualLo, manualHi - 0.5)))
-  const hi = $derived(autoRange ? live.autoHi : fromC(Math.max(manualHi, manualLo + 0.5)))
+  const colors = $derived(
+    !autoRange
+      ? linearScale(fromC(Math.min(manualLo, manualHi - 0.5)), fromC(Math.max(manualHi, manualLo + 0.5)))
+      : squeeze
+        ? smartScale(live.spread)
+        : linearScale(live.autoLo, live.autoHi),
+  )
 
   function lockRange() {
-    manualLo = Math.round(toC(live.autoLo) * 10) / 10
-    manualHi = Math.round(toC(live.autoHi) * 10) / 10
+    manualLo = Math.round(toC(colors.a) * 10) / 10
+    manualHi = Math.round(toC(colors.b) * 10) / 10
     autoRange = false
   }
 
@@ -428,12 +463,43 @@
   })
 </script>
 
+{#snippet zoomBar()}
+  {#if camera.zoom && !recording}
+    {@const z = camera.zoom}
+    <div class="zoom">
+      <span>Kamera-Zoom {z.value.toFixed(1).replace('.', ',')}×</span>
+      <input
+        type="range"
+        min={Math.log(z.min)}
+        max={Math.log(z.max)}
+        step="any"
+        value={Math.log(z.value)}
+        oninput={(e) => setZoom(Math.exp(+e.currentTarget.value))}
+        aria-label="Kamera-Zoom"
+      />
+      <button
+        onclick={() => frame && fitZoom(frame, view, sensors.screenAngle)}
+        disabled={!frame}
+        title="Zoomt so, dass die Kamera genau den Ausschnitt des Wärmebilds zeigt: mehr Einzelheiten, nichts fehlt am Rand">Passend</button
+      >
+    </div>
+  {:else if camera.zoom}
+    <p class="hint">Kamera-Zoom {camera.zoom.value.toFixed(1).replace('.', ',')}× (während der Messung fest)</p>
+  {:else}
+    <p class="hint">Diese Kamera lässt sich hier nicht zoomen.</p>
+  {/if}
+{/snippet}
+
 <svelte:window onkeydown={onKey} />
 
-<main class:simple-main={!expert}>
+<main class:simple-main={!expert} class:phone={layout.phone && !fullscreen} class:tabbed={expert && layout.phone && !fullscreen}>
   <section class="view" class:fs={fullscreen} bind:this={viewEl}>
     <div class="toolbar">
+      {#if expert && layout.phone && !fullscreen}
+        <button class="back" onclick={() => (expert = false)} title="Zurück zur einfachen Ansicht">← Einfach</button>
+      {/if}
       {#if expert}
+      {#if !layout.phone || fullscreen || tab === 'punkte'}
       <div class="seg">
         <button class:active={tool === 'spot'} onclick={() => (tool = tool === 'spot' ? null : 'spot')} title="Messpunkt: ins Bild klicken">
           ⊙ Punkt
@@ -442,6 +508,7 @@
           ▭ Feld
         </button>
       </div>
+      {/if}
       {#if tool}<span class="hint">{tool === 'spot' ? 'Ins Bild klicken' : 'Rechteck im Bild aufziehen'} · Esc bricht ab</span>{/if}
       {:else if status?.camera.connected && frame}
         <button class="turn" onclick={() => turnMount(1)} title="Steht das Wärmebild schief? Jeder Tipp dreht es um 90°, auch während der Messung">↻ Bild drehen</button>
@@ -464,7 +531,7 @@
         </button>
       {/if}
       {#if expert}
-        <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
+        {#if !layout.phone || tab !== 'punkte'}<button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>{/if}
         <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
       {/if}
       <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕' : '⤢'}<span class="lbl"> {fullscreen ? 'Vollbild beenden' : 'Vollbild'}</span></button>
@@ -474,8 +541,7 @@
       <Viewer
         {frame}
         {stats}
-        {lo}
-        {hi}
+        {colors}
         {palette}
         {smooth}
         {flip}
@@ -511,10 +577,10 @@
         </div>
       {/if}
     </div>
-    {#if expert && camera.status === 'on' && !fullscreen && status?.camera.connected && frame}
+    {#if expert && camera.status === 'on' && !fullscreen && status?.camera.connected && frame && (!layout.phone || tab === 'kamera' || aligning)}
       <!-- Fine alignment right under the image, so the effect is visible while adjusting. -->
       <div class="nudge" aria-label="Kamerabild ausrichten">
-        <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
+        {#if !layout.phone}<button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>{/if}
         <button onclick={() => adjust({ x: 0.01 })} title="Kamerabild nach links">←</button>
         <button onclick={() => adjust({ y: 0.01 })} title="Kamerabild nach oben">↑</button>
         <button onclick={() => adjust({ y: -0.01 })} title="Kamerabild nach unten">↓</button>
@@ -554,6 +620,7 @@
               <button onclick={() => alignNow('full')} disabled={camera.busy}>{camera.busy ? 'Suche …' : 'Automatisch'}</button>
               <button class="primary done" onclick={() => (aligning = false)}>✓ Passt so</button>
             </div>
+            {@render zoomBar()}
             {#if camera.note}<p class="hint">{camera.note}</p>{/if}
           </div>
         {:else if camera.status === 'on' && frame}
@@ -604,10 +671,10 @@
 
   {#if expert}
   <aside>
-    <button class="link-btn" onclick={() => (expert = false)}>← Einfache Ansicht</button>
+    <div class="options" bind:this={optionsEl}>
+    {#if !layout.phone}<button class="link-btn" onclick={() => (expert = false)}>← Einfache Ansicht</button>{/if}
     <!-- Measurement ------------------------------------------------------------>
-    <details open>
-      <summary>Messung</summary>
+    <Section id="messung" title="Messung" tab="messung" current={tab}>
       {#if !recording}
         <label>Bezeichnung <input bind:value={sessionName} placeholder="z. B. Objekt, Bauteil, Versuch" /></label>
         <label>Notizen <textarea bind:value={sessionNotes} rows="2" placeholder="Bedingungen, Umgebungstemperatur, Aufbau …"></textarea></label>
@@ -675,7 +742,7 @@
           />
           <button onclick={addMark} title="Taste M">Markieren</button>
         </div>
-        <div class="row">
+        <div class="row stop-row">
           <button onclick={snapshot} title="Taste P">Foto</button>
           <button class="danger" onclick={stopSession}>■ Messung beenden</button>
         </div>
@@ -692,11 +759,10 @@
         {/if}
       {/if}
       {#if sessionError}<CopyError text={sessionError} context="Messung" />{/if}
-    </details>
+    </Section>
 
     <!-- Measuring regions --------------------------------------------------->
-    <details open={wide || regions.length > 0}>
-      <summary>Messpunkte ({regions.length})</summary>
+    <Section id="punkte" title="Messpunkte ({regions.length})" tab="punkte" current={tab}>
       {#if !regions.length}
         <p class="hint">
           Mit <b>⊙ Punkt</b> oder <b>▭ Feld</b> über dem Bild Stellen markieren, deren Temperatur verfolgt werden soll. Der
@@ -740,11 +806,10 @@
         </div>
         <p class="hint">Live-Verlauf: 5 Werte/s, nur in diesem Browserfenster. Vollständig und mit Objektverfolgung: Messung aufnehmen und auswerten.</p>
       {/if}
-    </details>
+    </Section>
 
     <!-- Display ----------------------------------------------------------->
-    <details open={wide}>
-      <summary>Anzeige</summary>
+    <Section id="anzeige" title="Anzeige" tab="anzeige" current={tab}>
       <div class="palettes">
         {#each palettes as p (p.id)}
           <button class:active={palette === p.id} onclick={() => (palette = p.id)}>{p.label}</button>
@@ -753,6 +818,9 @@
       <div class="row">
         <label class="check"><input type="checkbox" bind:checked={autoRange} /> Auto-Bereich</label>
         {#if autoRange}
+          <label class="check" title="Der übliche Bereich bekommt die meisten Farben; sehr Heißes und Kaltes (Herd, Lampe, Fenster) wird gestaucht, statt alles andere einfarbig zu machen"
+            ><input type="checkbox" bind:checked={squeeze} /> Heißes/Kaltes stauchen</label
+          >
           <button onclick={lockRange} title="Aktuellen Bereich festhalten, damit Bilder vergleichbar bleiben">Fixieren</button>
         {/if}
       </div>
@@ -776,11 +844,10 @@
         >
         <span class="hint">Montage {camera.mount * 90}°{camera.mountSure ? '' : ' (wird beim Ausrichten erkannt)'}</span>
       </div>
-    </details>
+    </Section>
 
     <!-- Phone camera overlay ---------------------------------------------->
-    <details open={wide && camera.on}>
-      <summary>Kamerabild</summary>
+    <Section id="kamera" title="Kamerabild" tab="kamera" current={tab}>
       {#if !cameraSupported()}
         <p class="hint">Nur direkt auf dem Gerät verfügbar (Android-App oder localhost), nicht über das Netzwerk per http.</p>
       {:else}
@@ -802,6 +869,7 @@
             >Stärke {Math.round(camera.strength * 100)} %
             <input type="range" min="0" max="1" step="0.01" bind:value={camera.strength} /></label
           >
+          {@render zoomBar()}
           <div class="row">
             <button onclick={() => alignNow('full')} disabled={camera.busy || !frame}>
               {camera.busy ? 'Richte aus …' : 'Automatisch ausrichten'}
@@ -824,11 +892,10 @@
           <p class="hint">Feinjustieren mit den Knöpfen direkt unter dem Bild. Die Ausrichtung wird je Handylage gespeichert und mit Messungen, Markierungen und Fotos abgelegt.</p>
         {/if}
       {/if}
-    </details>
+    </Section>
 
     <!-- Phone sensors ----------------------------------------------------->
-    <details>
-      <summary>Lage und GPS</summary>
+    <Section id="lage" title="Lage und GPS" tab="mehr" current={tab} open={false}>
       <div class="row">
         <label class="check"><input type="checkbox" checked={sensors.gpsOn} onchange={(e) => setGps(e.currentTarget.checked)} /> GPS</label>
       </div>
@@ -859,11 +926,10 @@
         </p>
       {/if}
       <p class="hint">Während einer Messung werden Lage, GPS und Kamera-Ausrichtung jede Sekunde mitgeschrieben (sensors.jsonl), außerdem an jeder Markierung und im Foto.</p>
-    </details>
+    </Section>
 
     <!-- Calibration ------------------------------------------------------->
-    <details open={wide && !status?.correction.available}>
-      <summary>Halo-Korrektur</summary>
+    <Section id="halo" title="Halo-Korrektur" tab="mehr" current={tab}>
       <p class="hint">
         Kamera auf eine große, gleichmäßig temperierte Fläche richten (Innenwand, Tür, Karton) und während der
         Kalibrierung langsam darüber schwenken. Heizkörper, Fenster und Lampen nicht ins Bild nehmen. Am besten
@@ -912,9 +978,22 @@
         {/if}
       {/if}
       {#if calError}<CopyError text={calError} context="Halo-Korrektur" />{/if}
-    </details>
+    </Section>
 
     {#if server.error}<CopyError text={`Server: ${server.error}`} context="Verbindung" />{/if}
+    </div>
+    {#if layout.phone}
+      <div class="tabbar" role="tablist" aria-label="Optionen">
+        {#each TABS as t (t.id)}
+          <button role="tab" aria-selected={tab === t.id} class:active={tab === t.id} onclick={() => showTab(t.id)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={t.icon} /></svg>
+            {t.label}
+            {#if t.id === 'messung' && recording}<i class="dot"></i>{/if}
+            {#if t.id === 'punkte' && regions.length}<i class="count">{regions.length}</i>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </aside>
   {/if}
 </main>
@@ -1009,6 +1088,221 @@
   .simple .more {
     font-size: 13px;
   }
+  /* Phone with options: the window is filled exactly; the image stays in view,
+     the options scroll below it (beside it when held sideways), tabs at the bottom. */
+  :global(.app:has(main.tabbed)) {
+    height: 100%;
+    min-height: 0;
+  }
+  main.tabbed {
+    flex: 1;
+    min-height: 0;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .tabbed aside {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    border-top: 1px solid var(--line);
+  }
+  .tabbed .options {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 16px;
+  }
+  .tabbar {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .tabbar button {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 3px;
+    min-height: 56px;
+    padding: 6px 0;
+    border: none;
+    border-radius: 0;
+    background: none;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    touch-action: manipulation;
+  }
+  .tabbar button.active {
+    color: var(--accent);
+  }
+  .tabbar button.active::before {
+    content: '';
+    position: absolute;
+    inset: 0 22% auto;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--accent);
+  }
+  .tabbar svg {
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .tabbar i {
+    position: absolute;
+    top: 6px;
+    left: calc(50% + 9px);
+    min-width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #1a0f00;
+    font: 700 11px/16px var(--mono);
+    text-align: center;
+  }
+  .tabbar i.dot {
+    min-width: 10px;
+    height: 10px;
+    background: var(--red);
+    animation: blink 1s steps(2) infinite;
+  }
+  /* Large enough for fingers; 16 px so that no browser zooms into a field. */
+  .tabbed .options :global(:is(button, select, input:not([type='checkbox'], [type='range']))) {
+    min-height: 44px;
+    font-size: 16px;
+    border-radius: 8px;
+  }
+  .tabbed .options :global(:is(textarea)) {
+    font-size: 16px;
+    border-radius: 8px;
+  }
+  .tabbed .options :global(label) {
+    font-size: 14px;
+  }
+  .tabbed .options :global(label.check) {
+    min-height: 44px;
+    gap: 10px;
+    font-size: 15px;
+  }
+  .tabbed .options :global(input[type='checkbox']) {
+    width: 22px;
+    height: 22px;
+    flex: none;
+    accent-color: var(--accent);
+  }
+  .tabbed .options :global(input[type='range']) {
+    height: 36px;
+    accent-color: var(--accent);
+  }
+  .tabbed .options :global(.hint) {
+    margin: 0;
+    font-size: 13px;
+  }
+  .tabbed .options :global(.row) {
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .tabbed .options :global(.palettes) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+    gap: 8px;
+  }
+  .tabbed .options :global(.palettes button) {
+    padding: 4px;
+    font-size: 15px;
+  }
+  /* Start and stop first: no scrolling to them. */
+  .tabbed .options :global(h2) {
+    order: -2;
+  }
+  .tabbed .options :global(:is(.rec-btn, .stop-row)) {
+    order: -1;
+  }
+  .tabbed .options :global(.rec-btn) {
+    min-height: 54px;
+    font-size: 18px;
+  }
+  .tabbed .image {
+    flex: none;
+    height: min(40svh, calc((100vw - 24px - 80px) * var(--ar, 0.75)));
+    min-height: 150px;
+  }
+  /* Little height: the picture shows the hottest and coldest spot anyway. */
+  @media (max-height: 640px) {
+    .tabbed .readouts {
+      display: none;
+    }
+    .tabbed .image {
+      min-height: 100px;
+    }
+  }
+  @media (orientation: landscape) {
+    /* Simple view on its side: picture on the left, buttons on the right. */
+    :global(.app:has(main.phone.simple-main)) {
+      height: 100%;
+      min-height: 0;
+    }
+    main.phone.simple-main {
+      flex: 1;
+      min-height: 0;
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    }
+    .phone.simple-main .view {
+      display: grid;
+      grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(270px, 40%);
+      grid-auto-rows: auto;
+      gap: 6px 14px;
+      padding: 8px 12px;
+    }
+    .phone.simple-main .view > :global(*) {
+      grid-column: 1;
+    }
+    .phone.simple-main .view > .image {
+      grid-row: 2;
+      height: auto;
+      min-height: 0;
+    }
+    .phone.simple-main .view > .readouts {
+      flex-wrap: nowrap;
+    }
+    .phone.simple-main .view > .simple {
+      grid-column: 2;
+      grid-row: 1 / span 3;
+      align-content: safe center;
+      overflow-y: auto;
+      min-height: 0;
+    }
+    main.tabbed {
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(300px, 42%);
+    }
+    .tabbed aside {
+      border-top: none;
+      border-left: 1px solid var(--line);
+    }
+    .tabbed .image {
+      flex: 1;
+      height: auto;
+    }
+    .tabbar button {
+      min-height: 46px;
+    }
+    .tabbar svg {
+      width: 20px;
+      height: 20px;
+    }
+  }
   .image {
     flex: 1;
     min-height: 0;
@@ -1017,7 +1311,7 @@
   @media (max-width: 820px) {
     /* Narrow screens (phone upright): the image as wide as possible, colour
        scale beside it (≈ 80 px), at most 70 % of the screen height. */
-    .image {
+    main:not(.tabbed) .image {
       flex: none;
       height: min(70svh, calc((100vw - 24px - 80px) * var(--ar, 0.75)));
       min-height: 200px;
@@ -1039,8 +1333,25 @@
       font-size: 9px;
     }
     .view:not(.fs) .readouts :global(b) {
-      font-size: 13px;
+      font-size: clamp(10px, 3.2vw, 13px);
+      white-space: nowrap;
     }
+  }
+  .zoom {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    font-size: 13px;
+  }
+  .zoom span {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .zoom input {
+    flex: 1;
+    min-width: 60px;
+    height: 32px;
   }
   .toolbar .turn {
     font-weight: 600;

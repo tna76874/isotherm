@@ -4,6 +4,7 @@
   import { orient, toSensor, toView, viewSize, viewRect as orientRect } from './orient'
   import { lut, cssGradient } from './palettes'
   import { toC, type Frame, type Stats } from './protocol'
+  import { scaleTicks, squeezed, type Scale } from './colorrange'
   import type { Region } from './regions'
   import type { Gesture } from './realign'
   import type { Snippet } from 'svelte'
@@ -16,8 +17,7 @@
   interface Props {
     frame: Frame | null
     stats: Stats | null
-    lo: number
-    hi: number
+    colors: Scale
     palette: string
     smooth: boolean
     flip: boolean
@@ -49,8 +49,7 @@
   let {
     frame,
     stats,
-    lo,
-    hi,
+    colors,
     palette,
     smooth,
     flip,
@@ -92,7 +91,7 @@
   const o = $derived(orient(flip, rotate, turn))
 
   $effect(() => {
-    if (renderer && frame) renderer.draw(frame.raw, frame.width, frame.height, lo, hi, smooth, o, camera, stage)
+    if (renderer && frame) renderer.draw(frame.raw, frame.width, frame.height, colors, smooth, o, camera, stage)
   })
 
   // Sensor size, and size of the image as shown (swapped when turned by 90°).
@@ -249,11 +248,6 @@
 
   const hoverC = $derived(hover && frame ? toC(frame.raw[hover.y * frame.width + hover.x]) : null)
 
-  function ticks(lo: number, hi: number) {
-    const a = toC(lo), b = toC(hi)
-    return [0, 0.25, 0.5, 0.75, 1].map((t) => ({ t, c: a + (b - a) * t }))
-  }
-
   // Fit the image into the available space, keeping the sensor aspect ratio.
   let boxW = $state(0)
   let boxH = $state(0)
@@ -362,11 +356,17 @@
   </div>
   {@render children?.()}
   {#if scale}
-  <div class="scale" style:height="{fit.height}px">
+  <div
+    class="scale"
+    style:height="{fit.height}px"
+    title={squeezed(colors)
+      ? `Üblicher Bereich ${toC(colors.a).toFixed(1)} bis ${toC(colors.b).toFixed(1)} °C gleichmäßig, Heißeres und Kälteres gestaucht`
+      : undefined}
+  >
     <div class="bar" style:background={cssGradient(palette)}></div>
     <div class="labels">
-      {#each ticks(lo, hi) as tk (tk.t)}
-        <span style:bottom="{tk.t * 100}%">{tk.c.toFixed(1)}</span>
+      {#each scaleTicks(colors) as tk, i (i)}
+        <span class:knee={tk.knee} style:bottom="{tk.t * 100}%">{toC(tk.v).toFixed(toC(tk.v) >= 100 ? 0 : 1)}</span>
       {/each}
     </div>
   </div>
@@ -559,6 +559,16 @@
     flex: 1;
     font: 11px/1 var(--mono);
     color: var(--muted);
+  }
+  /* The squeezed parts begin here: a line across the bar. */
+  .labels .knee::before {
+    content: '';
+    position: absolute;
+    right: calc(100% + 4px);
+    top: 50%;
+    width: 16px;
+    border-top: 2px solid #fff;
+    box-shadow: 0 0 2px #000;
   }
   .labels span {
     position: absolute;

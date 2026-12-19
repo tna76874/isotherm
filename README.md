@@ -199,6 +199,9 @@ Steht das Wärmebild quer oder auf dem Kopf: **↻ Bild drehen** über dem Bild 
 es je Tipp um 90°, auch während der Messung. Die App merkt sich die Lage, und
 jede Drehung wird mit der Messung gespeichert.
 
+**Mehr Optionen** öffnet am Handy Reiter am unteren Rand (Messung, Punkte,
+Anzeige, Kamera, Mehr); das Bild bleibt dabei sichtbar. Zurück: **← Einfach**.
+
 Direkt im Bild: **rechts hoch oder runter wischen** blendet zwischen Kamerabild
 und Wärmebild über, **zwei Finger** rücken das Kamerabild zurecht. Mit **✥
 Kamerabild ausrichten** reicht auch ein Finger oder die Maus: Dann ist das ganze
@@ -207,6 +210,12 @@ ausgerichtet bleibt es so, bis man **Automatisch** drückt.
 
 **Mehr Optionen …** zeigt die vollständige Ansicht (Bezeichnung, Aufnahmerate,
 Messpunkte, Feinjustage, Halo-Korrektur); die App merkt sich die Wahl.
+
+**Kamera-Zoom:** Beim Ausrichten (und unter Kamera) lässt sich der Zoom der
+Handykamera einstellen, sofern das Handy ihn für Apps freigibt. **Passend** zoomt
+genau auf den Ausschnitt des Wärmebilds: Das Kamerabild deckt es ganz ab und
+zeigt mehr Einzelheiten. Die Überlagerung rechnet den Zoom mit; während einer
+Messung bleibt er fest.
 
 **Live:** Palette, Auto-/fester Bereich, Min/Max, Temperatur unter dem Zeiger.
 **⤢ Vollbild** (Taste `F` oder Doppelklick ins Bild): Bild füllt den
@@ -243,7 +252,13 @@ dazu Orte, Markierungen (`M`) und Fotos (`P`).
   aufgenommen bleibt in `camera.orig.jsonl`, **Wie aufgenommen** stellt sie
   wieder her.
 - **Farben:** eine feste Skala für die ganze Messung (gleiche Farbe = gleiche
-  Temperatur, auch im Bericht); „Farben je Bild“ zeigt mehr Kontrast.
+  Temperatur, auch im Bericht). Der übliche Temperaturbereich ist gleichmäßig
+  verteilt und bekommt die meisten Farben; sehr Heißes und Kaltes (Herd, Lampe,
+  Fenster) wird darüber und darunter logarithmisch gestaucht. So bleibt ein
+  Zimmer farbig, auch wenn einmal der heiße Herd im Bild war. Weiße Striche an
+  der Skala zeigen, wo die Stauchung beginnt. „Farben fest, gleichmäßig“
+  schaltet sie ab, „Farben je Bild“ zeigt mehr Kontrast. Live: „Heißes/Kaltes
+  stauchen“ unter Anzeige.
 - **Handy-Sensoren:** alles, was das Handy aufgezeichnet hat. Oben die Werte im
   Moment des angezeigten Bildes (Blickrichtung, Neigung, Bewegung, Schritte,
   Höhe und Stockwerk, Luftdruck, Helligkeit, GPS, …), darunter Kurven, der Weg
@@ -591,6 +606,42 @@ hochgeladen.
 `text_in_picture` (im Kamerabild gelesen), sobald Transkript bzw. Texte
 gespeichert sind (App und Desktop; im Web-Viewer stehen sie in den JSON-Dateien
 und im Bericht).
+
+### Alle Messungen auf einmal (auch für Agenten)
+
+Ein Befehl transkribiert **alle** Messungen eines Ordners, liest die Schrift in
+den Kamerabildern und schreibt Zusammenfassungen. Ohne App, ohne Klicken:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tna76874/isotherm/main/packaging/nachbereiten.sh | sh -s -- ORDNER
+```
+
+`ORDNER` ist ein Ordner mit Messungen (Unterordner werden durchsucht) oder mit
+exportierten `.tar`-Dateien (**Rohdaten**); die werden daneben entpackt.
+
+> **Die Tonspuren werden danach gelöscht.** Wer sie behalten will, hängt
+> `--ton-behalten` an. Gelöscht wird erst, wenn der Text gespeichert ist, und nur,
+> wenn wirklich etwas verstanden wurde. Exportierte `.tar` bleiben unverändert,
+> also auch mit ihrem Ton.
+
+| Ergebnis | Inhalt |
+|---|---|
+| `overview.md` (im Ordner) | Tabelle aller Messungen mit Dauer, Temperaturen, Orten |
+| `summary.md` (je Messung) | Gesagtes, gelesene Texte, Orte und Markierungen der Reihe nach, mit den Temperaturen in dem Moment |
+| `transcript.json`, `ocr.json`, `frames.csv` | dieselben Dateien wie aus der App |
+
+- **Für Agenten:** zuerst `overview.md`, dann die passende `summary.md` lesen,
+  statt Ton, Bilder oder die großen Tabellen zu öffnen. Die Ausgabe ist eine Zeile
+  je Messung, der Rückgabewert 0 = alles fertig, 1 = etwas ist fehlgeschlagen.
+- Schon Fertiges wird übersprungen; nach einem Abbruch einfach neu starten.
+- Weitere Angaben: `--probe` (nur zeigen, was zu tun wäre), `--nur-ton`,
+  `--nur-text`, `--modell schnell|genau|sehr-genau`, `--sprache english` oder
+  `auto`, `--neu` (Schrift noch einmal lesen).
+- **Es wird nichts installiert:** Programmteile und Modelle (zusammen etwa 1 GB)
+  liegen in `isotherm-werkzeug` im aktuellen Ordner. **Entfernen:** Ordner löschen.
+  Messdaten verlassen den Rechner nicht. Läuft unter Linux und auf Macs mit
+  Apple-Chip; auf anderen Systemen mit installiertem Node ab 22.18.
+- Aus einer Kopie des Projekts: `packaging/nachbereiten.sh ORDNER`.
 
 ## Messungen im Browser ansehen (Web-Viewer)
 
