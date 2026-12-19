@@ -37,9 +37,15 @@ let started = false
 export function startSensors() {
   if (started) return
   started = true
-  const readAngle = () => (sensors.screenAngle = screen.orientation?.angle ?? 0)
+  // In the app Android itself says how the screen is turned: the WebView's
+  // screen.orientation can stay at its first value when the app handles
+  // rotation itself (it does, so a recording is not interrupted).
+  const readAngle = () =>
+    (sensors.screenAngle = window.IsothermAndroid?.screenRotation?.() ?? screen.orientation?.angle ?? 0)
   readAngle()
   screen.orientation?.addEventListener('change', readAngle)
+  window.addEventListener('isotherm-rotation', readAngle)
+  window.addEventListener('resize', readAngle)
 
   // Prefer the absolute event (alpha relative to north) where available.
   let absolute = false

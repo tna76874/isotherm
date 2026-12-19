@@ -106,6 +106,12 @@
     return () => clearInterval(t)
   })
 
+  const screenName: Record<number, string> = { 0: 'hochkant', 90: 'quer, links gedreht', 180: 'kopfüber', 270: 'quer, rechts gedreht' }
+  /** Phone held upright in landscape (gravity along the long side across). */
+  const heldSideways = $derived(
+    !!sensors.pose && Math.abs(sensors.pose.gamma) > 55 && Math.abs(sensors.pose.beta) < 35,
+  )
+
   /** Sensor data stored with markers and in the recording. */
   const sensorData = () => sensorRecord({ view_turn: view.turn, camera: alignInfo(sensors.screenAngle) })
 
@@ -666,8 +672,14 @@
           <dd>kein Lagesensor</dd>
         {/if}
         <dt>Bildschirm</dt>
-        <dd>{sensors.screenAngle}°</dd>
+        <dd>{sensors.screenAngle}° ({screenName[sensors.screenAngle] ?? ''})</dd>
       </dl>
+      {#if heldSideways && sensors.screenAngle % 180 === 0}
+        <p class="hint warn-text">
+          Das Handy wird quer gehalten, der Bildschirm dreht sich aber nicht mit – vermutlich ist „Automatisch drehen“
+          ausgeschaltet. Das Wärmebild folgt dann nicht der Handylage.
+        </p>
+      {/if}
       <p class="hint">Während einer Messung werden Lage, GPS und Kamera-Ausrichtung jede Sekunde mitgeschrieben (sensors.jsonl), außerdem an jeder Markierung und im Foto.</p>
     </details>
 

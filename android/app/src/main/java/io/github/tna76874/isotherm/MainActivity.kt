@@ -10,6 +10,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.view.Surface
 import android.net.Uri
 import android.webkit.ValueCallback
 import android.graphics.Color
@@ -164,6 +167,7 @@ class MainActivity : Activity() {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        (getSystemService(DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(displayListener, main)
 
         // First start: ask for everything before the server picks its data folder.
         if (Permissions.setupDone(this)) startServer() else showPermissions()
@@ -198,6 +202,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         unregisterReceiver(usbReceiver)
+        (getSystemService(DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(displayListener)
         super.onDestroy()
     }
 
@@ -271,6 +276,35 @@ class MainActivity : Activity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    private fun rotationDegrees(): Int {
+        @Suppress("DEPRECATION")
+        val r = if (Build.VERSION.SDK_INT >= 30) display?.rotation else windowManager.defaultDisplay.rotation
+        return when (r) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    private fun notifyRotation() {
+        web.evaluateJavascript("window.dispatchEvent(new Event('isotherm-rotation'))", null)
+    }
+
+    // The app turns itself (configChanges), so the page learns of it from here:
+    // the WebView's own screen.orientation does not always follow.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        notifyRotation()
+    }
+
+    /** Also 180° turns, which change no configuration. */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayChanged(displayId: Int) = notifyRotation()
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Camera plugged in while the app is open.
@@ -297,6 +331,10 @@ class MainActivity : Activity() {
         fun openPermissions() {
             main.post { showPermissions() }
         }
+
+        /** How the screen is turned, degrees like screen.orientation.angle (0, 90, 180, 270). */
+        @JavascriptInterface
+        fun screenRotation(): Int = rotationDegrees()
 
         /** Permission states as JSON: {"usb":"granted|missing|no_device", "camera":…, …}. */
         @JavascriptInterface

@@ -9,6 +9,8 @@ declare global {
       openPermissions?(): void
       permissions?(): string
       copyText?(label: string, text: string): void
+      /** Screen rotation from Android, degrees (0, 90, 180, 270) like screen.orientation.angle. */
+      screenRotation?(): number
     }
   }
 }

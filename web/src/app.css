@@ -69,6 +69,7 @@ button.rec-btn { background: var(--red); border-color: var(--red); color: #fff; 
 button.rec-btn:hover:not(:disabled) { background: #f0595e; }
 button.danger { border-color: rgb(229 72 77 / 0.5); color: #ff8f93; flex: 1; }
 button.ghost { background: none; }
+.warn-text { color: #ffb37a; }
 /* Links that look like buttons (navigation, e.g. to the saved measurements). */
 a.button {
   display: inline-flex; align-items: center; justify-content: center; padding: 6px 14px;
