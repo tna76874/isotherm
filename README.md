@@ -95,6 +95,13 @@ flatpak update
 Erst wenn das Release-Build auf GitHub durchgelaufen ist (Haken unter
 *Actions*), findet `flatpak update` die neue Version.
 
+**Fenster leer?** Im Terminal starten (`flatpak run io.github.tna76874.isotherm`)
+und auf die Zeile `Seite: geladen: …` achten: Sie nennt Fenstergröße,
+Pixelverhältnis und Stylesheets. Fehler der Seite erscheinen dort ebenfalls als
+`Seite: …`. Rechtsklick → *Element untersuchen* öffnet die Entwicklerwerkzeuge.
+(Ein leeres Fenster gab es bis 0.2.0 auf Desktops, die keine Bildschirm-DPI
+melden; seitdem setzt die App dann 96 DPI.)
+
 **Entfernen:** `flatpak uninstall --user io.github.tna76874.isotherm` (Messungen
 bleiben liegen; mit `--delete-data` werden sie mit gelöscht).
 

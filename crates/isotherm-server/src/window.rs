@@ -38,10 +38,35 @@ const PAGE_LOG: &str = r#"(() => {
     const orig = console[k].bind(console)
     console[k] = (...a) => { send('console.' + k, a); orig(...a) }
   }
+  // One line when the page is there: shows whether it loaded and how it is laid out.
+  window.addEventListener('load', () => setTimeout(() => {
+    const css = [...document.styleSheets].map((s) => { try { return s.cssRules.length } catch (_) { return 'x' } })
+    const app = document.getElementById('app')
+    send('geladen', [`${innerWidth}x${innerHeight} dpr ${devicePixelRatio}, Stylesheets ${JSON.stringify(css)}, #app ${app ? app.offsetWidth + 'x' + app.offsetHeight : 'fehlt'}, Schrift ${getComputedStyle(document.body).fontSize}, ${navigator.userAgent}`])
+  }, 1500))
 })()"#;
+
+/// WebKitGTK scales pages by the screen DPI from the desktop (Xft.dpi via
+/// XSETTINGS or the settings portal). Without it (inside the Flatpak on some
+/// desktops, other X11 window managers) GTK reports −1, and WebKit lays the
+/// page out at −1/96 of its size: an empty window. Then use 96 DPI.
+#[cfg(target_os = "linux")]
+fn fix_dpi() {
+    use gtk::prelude::*;
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    let dpi = settings.gtk_xft_dpi();
+    if dpi <= 0 {
+        tracing::info!("no screen DPI from the desktop ({dpi}), using 96");
+        settings.set_gtk_xft_dpi(96 * 1024);
+    }
+}
 
 pub fn run(url: &str, ui: Ui, data: &Path) -> anyhow::Result<()> {
     let mut event_loop = EventLoop::new();
+    #[cfg(target_os = "linux")]
+    fix_dpi();
     let title = match ui {
         Ui::App => "Isotherm",
         Ui::Game => "Wärmespiel",

@@ -52,4 +52,8 @@ embed-app = ["dep:rust-embed", "dep:mime_guess"]
 embed-game = ["dep:rust-embed", "dep:mime_guess"]
 # Own app window (WebView2 on Windows, WebKitGTK on Linux) instead of a browser
 # window: for the Windows build and the Flatpak. Needs webkit2gtk-4.1 on Linux.
-window = ["dep:wry", "dep:tao"]
+window = ["dep:wry", "dep:tao", "dep:gtk"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Same GTK as wry/tao use: the window sets the screen DPI when the desktop gives none.
+gtk = { version = "0.19", optional = true }

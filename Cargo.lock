@@ -1398,6 +1398,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "gtk",
  "isotherm-core",
  "libc",
  "mime_guess",
