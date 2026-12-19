@@ -18,6 +18,7 @@ use crate::session::{self, local_time, Marker, Recorder};
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/status", get(status))
+        .route("/api/diagnostics", get(diagnostics))
         .route("/api/calibrate", post(calibrate))
         .route(
             "/api/correction",
@@ -26,6 +27,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/session/start", post(start_session))
         .route("/api/session/stop", post(stop_session))
         .route("/api/session/marker", post(add_marker))
+        .route("/api/session/sensors", post(add_sensors))
         .route("/api/sessions", get(list_sessions))
         .route(
             "/api/sessions/{id}",
@@ -64,6 +66,16 @@ fn recording_id(s: &Shared) -> Option<String> {
 
 fn err(code: StatusCode, msg: impl ToString) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
+}
+
+/// For error reports: version, platform and the last log lines.
+async fn diagnostics() -> Json<serde_json::Value> {
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "log": crate::logbuf::tail(120),
+    }))
 }
 
 async fn status(State(s): State<Shared>) -> Json<serde_json::Value> {
@@ -205,6 +217,8 @@ struct MarkerReq {
     note: String,
     #[serde(default)]
     kind: String,
+    #[serde(default)]
+    sensors: Option<serde_json::Value>,
 }
 
 async fn add_marker(State(s): State<Shared>, Json(req): Json<MarkerReq>) -> Response {
@@ -221,9 +235,29 @@ async fn add_marker(State(s): State<Shared>, Json(req): Json<MarkerReq>) -> Resp
         label: req.label,
         note: req.note,
         kind: req.kind,
+        sensors: req.sensors,
     };
     match rec.add_marker(&m) {
         Ok(()) => Json(m).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Phone sensor data during a recording: stored with the sequence number of
+/// the last frame and the server time, so it lines up with the frames.
+async fn add_sensors(State(s): State<Shared>, Json(mut body): Json<serde_json::Value>) -> Response {
+    let Some(obj) = body.as_object_mut() else {
+        return err(StatusCode::BAD_REQUEST, "expected a JSON object");
+    };
+    let mut p = s.pipeline.lock().unwrap();
+    let seq = p.last_seq;
+    let Some(rec) = p.recorder.as_mut() else {
+        return err(StatusCode::CONFLICT, "not recording");
+    };
+    obj.insert("seq".into(), seq.into());
+    obj.insert("server_ms".into(), now_ms().into());
+    match rec.add_sensors(&body) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

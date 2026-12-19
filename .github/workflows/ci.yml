@@ -19,6 +19,7 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web run check
+          npm --prefix web test
           npm --prefix web run build
           npm --prefix web run build:game
       - uses: dtolnay/rust-toolchain@stable

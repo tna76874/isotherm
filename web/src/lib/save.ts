@@ -8,6 +8,7 @@ declare global {
       download(url: string, name: string): void
       openPermissions?(): void
       permissions?(): string
+      copyText?(label: string, text: string): void
     }
   }
 }

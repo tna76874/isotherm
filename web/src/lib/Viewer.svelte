@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Renderer } from './renderer'
+  import { Renderer, type CameraOverlay } from './renderer'
+  import { orient, toSensor, toView, viewSize, viewRect as orientRect } from './orient'
   import { lut, cssGradient } from './palettes'
   import { toC, type Frame, type Stats } from './protocol'
   import type { Region } from './regions'
@@ -20,6 +21,10 @@
     smooth: boolean
     flip: boolean
     rotate: boolean
+    /** Extra clockwise quarter turns (from the phone's orientation). */
+    turn?: number
+    /** Phone camera laid over the thermal image. */
+    camera?: CameraOverlay | null
     showSpots: boolean
     renderer?: Renderer | null
     regions?: RegionView[]
@@ -41,6 +46,8 @@
     smooth,
     flip,
     rotate,
+    turn = 0,
+    camera = null,
     showSpots,
     renderer = $bindable(null),
     regions = [],
@@ -69,17 +76,21 @@
     renderer?.setPalette(lut(palette))
   })
 
+  const o = $derived(orient(flip, rotate, turn))
+
   $effect(() => {
-    if (renderer && frame) renderer.draw(frame.raw, frame.width, frame.height, lo, hi, smooth)
+    if (renderer && frame) renderer.draw(frame.raw, frame.width, frame.height, lo, hi, smooth, o, camera)
   })
 
-  const w = $derived(frame?.width ?? 256)
-  const h = $derived(frame?.height ?? 192)
+  // Sensor size, and size of the image as shown (swapped when turned by 90°).
+  const sw = $derived(frame?.width ?? 256)
+  const sh = $derived(frame?.height ?? 192)
+  const w = $derived(viewSize(sw, sh, o)[0])
+  const h = $derived(viewSize(sw, sh, o)[1])
 
-  // Sensor -> screen coordinates (and back: the mapping is its own inverse).
+  /** Sensor -> view coordinates. */
   function view(x: number, y: number): [number, number] {
-    const mx = flip !== rotate
-    return [mx ? w - 1 - x : x, rotate ? h - 1 - y : y]
+    return toView(x, y, sw, sh, o)
   }
 
   /** Sensor pixel under the pointer, or null outside the image. */
@@ -88,7 +99,7 @@
     const vx = Math.floor(((e.clientX - r.left) / r.width) * w)
     const vy = Math.floor(((e.clientY - r.top) / r.height) * h)
     if (vx < 0 || vy < 0 || vx >= w || vy >= h) return null
-    const [x, y] = view(vx, vy)
+    const [x, y] = toSensor(vx, vy, sw, sh, o)
     return { x, y }
   }
 
@@ -128,8 +139,7 @@
 
   /** Screen-space box (in view pixels) of a sensor-space rectangle. */
   function viewRect(x: number, y: number, rw: number, rh: number) {
-    const p = view(x, y), q = view(x + rw - 1, y + rh - 1)
-    return { x: Math.min(p[0], q[0]), y: Math.min(p[1], q[1]), w: rw, h: rh }
+    return orientRect(x, y, rw, rh, sw, sh, o)
   }
 
   const hoverC = $derived(hover && frame ? toC(frame.raw[hover.y * frame.width + hover.x]) : null)
@@ -148,9 +158,6 @@
     return { width: Math.floor(w * k), height: Math.floor(h * k) }
   })
 
-  const canvasTransform = $derived(
-    [flip ? 'scaleX(-1)' : '', rotate ? 'rotate(180deg)' : ''].join(' ').trim() || 'none',
-  )
 </script>
 
 <div class="viewer" bind:clientWidth={boxW} bind:clientHeight={boxH}>
@@ -168,7 +175,7 @@
     role="img"
     aria-label="Wärmebild"
   >
-    <canvas bind:this={canvas} style:transform={canvasTransform}></canvas>
+    <canvas bind:this={canvas}></canvas>
     {#if error}
       <div class="overlay-msg">{error}</div>
     {:else if !frame}

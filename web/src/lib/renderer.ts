@@ -1,5 +1,9 @@
 // WebGL2 renderer: raw u16 sensor values go to the GPU unchanged; the shader
-// maps them through the colour range and palette.
+// maps them through the colour range and palette. It draws in view orientation
+// (mirrored/turned, see orient.ts) and can lay the phone camera image over the
+// thermal image.
+
+import type { Orient } from './orient'
 
 const VS = `#version 300 es
 in vec2 a_pos;
@@ -14,10 +18,19 @@ precision highp float;
 precision highp usampler2D;
 uniform usampler2D u_raw;
 uniform sampler2D u_lut;
+uniform sampler2D u_cam;
 uniform vec2 u_size;
 uniform float u_lo;
 uniform float u_hi;
 uniform bool u_smooth;
+uniform bool u_flip;
+uniform int u_turn;
+// Camera overlay: 0 off, 1 blend, 2 edges. cam_uv = u_camA * view_uv + u_camB.
+uniform int u_camMode;
+uniform float u_camStrength;
+uniform mat2 u_camA;
+uniform vec2 u_camB;
+uniform vec2 u_camTexel;
 in vec2 v_uv;
 out vec4 o;
 
@@ -26,19 +39,47 @@ float px(ivec2 p) {
   return float(texelFetch(u_raw, p, 0).r);
 }
 
+float luma(vec2 uv) {
+  return dot(texture(u_cam, uv).rgb, vec3(0.299, 0.587, 0.114));
+}
+
 void main() {
+  // View -> sensor: undo the clockwise quarter turns, then the mirroring.
+  vec2 s = v_uv;
+  for (int i = 0; i < 3; i++) {
+    if (i < u_turn) s = vec2(s.y, 1.0 - s.x);
+  }
+  if (u_flip) s.x = 1.0 - s.x;
+
   float v;
   if (u_smooth) {
-    vec2 q = v_uv * u_size - 0.5;
+    vec2 q = s * u_size - 0.5;
     ivec2 i = ivec2(floor(q));
     vec2 f = fract(q);
     v = mix(mix(px(i), px(i + ivec2(1, 0)), f.x),
             mix(px(i + ivec2(0, 1)), px(i + ivec2(1, 1)), f.x), f.y);
   } else {
-    v = px(ivec2(floor(v_uv * u_size)));
+    v = px(ivec2(floor(s * u_size)));
   }
   float t = clamp((v - u_lo) / max(u_hi - u_lo, 1.0), 0.0, 1.0);
-  o = texture(u_lut, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5));
+  vec3 heat = texture(u_lut, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;
+
+  if (u_camMode != 0) {
+    vec2 c = u_camA * v_uv + u_camB;
+    if (all(greaterThanEqual(c, vec2(0.0))) && all(lessThanEqual(c, vec2(1.0)))) {
+      if (u_camMode == 1) {
+        heat = mix(heat, texture(u_cam, c).rgb, u_camStrength);
+      } else {
+        // Outlines from the camera (high-pass of the brightness) on the thermal colours.
+        vec2 d = u_camTexel * 1.5;
+        float l = luma(c);
+        float blur = (luma(c + vec2(d.x, 0.0)) + luma(c - vec2(d.x, 0.0)) +
+                      luma(c + vec2(0.0, d.y)) + luma(c - vec2(0.0, d.y))) * 0.25;
+        heat = clamp(heat + vec3((l - blur) * 6.0 * u_camStrength), 0.0, 1.0);
+      }
+    }
+  }
+  o = vec4(heat, 1.0);
 }`
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
@@ -49,10 +90,21 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   return s
 }
 
+export interface CameraOverlay {
+  video: HTMLVideoElement
+  mode: 'blend' | 'edges'
+  /** 0..1 */
+  strength: number
+  /** cam_uv = A·view_uv + b, A column-major (see align.ts uvMatrix). */
+  A: number[]
+  b: number[]
+}
+
 export class Renderer {
   private gl: WebGL2RenderingContext
   private raw: WebGLTexture
   private lutTex: WebGLTexture
+  private camTex: WebGLTexture
   private u: Record<string, WebGLUniformLocation | null> = {}
   private size: [number, number] = [0, 0]
 
@@ -66,7 +118,11 @@ export class Renderer {
     gl.linkProgram(prog)
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link')
     gl.useProgram(prog)
-    for (const n of ['u_raw', 'u_lut', 'u_size', 'u_lo', 'u_hi', 'u_smooth']) this.u[n] = gl.getUniformLocation(prog, n)
+    for (const n of [
+      'u_raw', 'u_lut', 'u_cam', 'u_size', 'u_lo', 'u_hi', 'u_smooth', 'u_flip', 'u_turn',
+      'u_camMode', 'u_camStrength', 'u_camA', 'u_camB', 'u_camTexel',
+    ])
+      this.u[n] = gl.getUniformLocation(prog, n)
 
     const buf = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, buf)
@@ -75,23 +131,22 @@ export class Renderer {
     gl.enableVertexAttribArray(loc)
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
 
-    this.raw = gl.createTexture()!
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, this.raw)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    const texture = (unit: number, filter: number) => {
+      const t = gl.createTexture()!
+      gl.activeTexture(gl.TEXTURE0 + unit)
+      gl.bindTexture(gl.TEXTURE_2D, t)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      return t
+    }
+    this.raw = texture(0, gl.NEAREST)
     gl.uniform1i(this.u.u_raw, 0)
-
-    this.lutTex = gl.createTexture()!
-    gl.activeTexture(gl.TEXTURE1)
-    gl.bindTexture(gl.TEXTURE_2D, this.lutTex)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    this.lutTex = texture(1, gl.LINEAR)
     gl.uniform1i(this.u.u_lut, 1)
+    this.camTex = texture(2, gl.LINEAR)
+    gl.uniform1i(this.u.u_cam, 2)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
   }
 
@@ -102,7 +157,16 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba)
   }
 
-  draw(raw: Uint16Array, w: number, h: number, lo: number, hi: number, smooth: boolean) {
+  draw(
+    raw: Uint16Array,
+    w: number,
+    h: number,
+    lo: number,
+    hi: number,
+    smooth: boolean,
+    o: Orient = { flip: false, turn: 0 },
+    cam: CameraOverlay | null = null,
+  ) {
     const gl = this.gl
     const c = this.canvas
     const dpr = window.devicePixelRatio || 1
@@ -125,6 +189,21 @@ export class Renderer {
     gl.uniform1f(this.u.u_lo, lo)
     gl.uniform1f(this.u.u_hi, hi)
     gl.uniform1i(this.u.u_smooth, smooth ? 1 : 0)
+    gl.uniform1i(this.u.u_flip, o.flip ? 1 : 0)
+    gl.uniform1i(this.u.u_turn, o.turn)
+
+    let mode = 0
+    if (cam && cam.strength > 0 && cam.video.readyState >= 2 && cam.video.videoWidth > 0) {
+      gl.activeTexture(gl.TEXTURE2)
+      gl.bindTexture(gl.TEXTURE_2D, this.camTex)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam.video)
+      gl.uniformMatrix2fv(this.u.u_camA, false, cam.A)
+      gl.uniform2f(this.u.u_camB, cam.b[0], cam.b[1])
+      gl.uniform2f(this.u.u_camTexel, 1 / cam.video.videoWidth, 1 / cam.video.videoHeight)
+      gl.uniform1f(this.u.u_camStrength, cam.strength)
+      mode = cam.mode === 'blend' ? 1 : 2
+    }
+    gl.uniform1i(this.u.u_camMode, mode)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 }

@@ -62,7 +62,7 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
     port: jint,
 ) -> jint {
     let _ = tracing_subscriber::fmt()
-        .with_writer(|| logcat::Logcat)
+        .with_writer(|| isotherm_server::logbuf::Tee(logcat::Logcat))
         .with_ansi(false)
         .without_time()
         .with_env_filter("info")

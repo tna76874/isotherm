@@ -6,6 +6,8 @@
 //!   session.json        metadata (name, notes, camera, times, counts)
 //!   frames.isr          raw frames, lossless (see isotherm_core::record)
 //!   markers.jsonl       one JSON object per marker (room, finding, note)
+//!   sensors.jsonl       phone sensors about once a second: orientation, GPS,
+//!                       camera overlay alignment (only when sent by the app)
 //!   flatfield-<seq>.bin flat-field correction active from frame <seq> on
 //! ```
 
@@ -75,6 +77,9 @@ pub struct Marker {
     /// Free category, e.g. "location", "mark", "photo".
     #[serde(default)]
     pub kind: String,
+    /// Phone sensors at that moment (orientation, GPS, …), as sent by the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensors: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -269,6 +274,16 @@ impl Recorder {
         f.sync_data()?;
         self.meta.markers += 1;
         self.write_meta()
+    }
+
+    /// Appends one line of phone sensor data (orientation, GPS, …).
+    pub fn add_sensors(&mut self, line: &serde_json::Value) -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("sensors.jsonl"))?;
+        let text = serde_json::to_string(line).map_err(io::Error::other)?;
+        writeln!(f, "{text}")
     }
 
     fn sync_counters(&mut self) {

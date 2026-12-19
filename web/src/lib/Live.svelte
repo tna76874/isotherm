@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyError from './CopyError.svelte'
   import { onMount } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries } from './TimeChart.svelte'
@@ -10,7 +11,22 @@
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
-  import { saveBlob } from './save'
+  import { saveBlob, inAndroidApp } from './save'
+  import { orient, screenTurn } from './orient'
+  import { sensors, startSensors, setGps, sensorRecord, sensorCaption } from './sensors.svelte'
+  import {
+    camera,
+    cameraSupported,
+    startCamera,
+    stopCamera,
+    overlay,
+    align as alignCamera,
+    nudge,
+    resetAlign,
+    alignInfo,
+    saveCameraSettings,
+    GOOD_SCORE,
+  } from './camera.svelte'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
 
   interface Props {
@@ -32,14 +48,57 @@
   let flip = $state<boolean>(saved.flip ?? false)
   let rotate = $state<boolean>(saved.rotate ?? false)
   let showSpots = $state<boolean>(saved.showSpots ?? true)
+  /** Turn the thermal image with the phone so it stays upright (like the camera image). */
+  let follow = $state<boolean>(saved.follow ?? inAndroidApp())
   let autoRange = $state<boolean>(saved.autoRange ?? true)
   let manualLo = $state<number>(saved.manualLo ?? 15)
   let manualHi = $state<number>(saved.manualHi ?? 35)
   $effect(() => {
     localStorage.setItem(
       'isotherm.view',
-      JSON.stringify({ palette, smooth, flip, rotate, showSpots, autoRange, manualLo, manualHi }),
+      JSON.stringify({ palette, smooth, flip, rotate, follow, showSpots, autoRange, manualLo, manualHi }),
     )
+  })
+
+  // --- phone sensors and camera overlay --------------------------------------
+  onMount(() => {
+    startSensors()
+    return () => stopCamera()
+  })
+  const turn = $derived(follow ? screenTurn(sensors.screenAngle) : 0)
+  const view = $derived(orient(flip, rotate, turn))
+  const camOverlay = $derived(camera.status === 'on' ? overlay(frame, view, sensors.screenAngle) : null)
+  $effect(() => {
+    // Persist overlay settings when they change.
+    void [camera.mode, camera.strength, camera.track]
+    saveCameraSettings()
+  })
+
+  function alignNow(kind: 'full' | 'track') {
+    if (frame) alignCamera(frame, view, sensors.screenAngle, kind, follow)
+  }
+  function adjust(d: { x?: number; y?: number; k?: number; rot?: number }) {
+    if (frame) nudge(frame, view, sensors.screenAngle, d)
+  }
+  const camStored = $derived(camera.aligns[String(sensors.screenAngle)] ?? null)
+
+  // Tracking: small re-alignment every few seconds (distance changes the offset).
+  onMount(() => {
+    const t = setInterval(() => {
+      if (camera.status === 'on' && camera.track && !camera.busy && frame) alignNow('track')
+    }, 3000)
+    return () => clearInterval(t)
+  })
+
+  /** Sensor data stored with markers and in the recording. */
+  const sensorData = () => sensorRecord({ view_turn: view.turn, camera: alignInfo(sensors.screenAngle) })
+
+  // While recording: sensors once a second into sensors.jsonl.
+  onMount(() => {
+    const t = setInterval(() => {
+      if (recording && (sensors.pose || sensors.gps)) api.sensors(sensorData()).catch(() => {})
+    }, 1000)
+    return () => clearInterval(t)
   })
 
   const lo = $derived(autoRange ? live.autoLo : fromC(Math.min(manualLo, manualHi - 0.5)))
@@ -224,7 +283,7 @@
   async function addMarker(kind: string, label: string, note = '') {
     if (!recording) return
     try {
-      const m = await api.marker(label, kind, note)
+      const m = await api.marker(label, kind, note, sensorData())
       markers = [m, ...markers].slice(0, 50)
     } catch (e) {
       sessionError = (e as Error).message
@@ -243,7 +302,7 @@
   // --- snapshot ----------------------------------------------------------------
   function snapshot() {
     if (!renderer || !frame || !stats) return
-    snapshotPng(renderer, frame, stats, { flip, rotate, regions: regionViews })
+    snapshotPng(renderer, frame, stats, { flip, rotate, turn, regions: regionViews, info: sensorCaption() || undefined })
     if (recording) addMarker('photo', 'Foto', place.trim())
   }
 
@@ -297,6 +356,8 @@
         {smooth}
         {flip}
         {rotate}
+        {turn}
+        camera={camOverlay}
         {showSpots}
         bind:renderer
         regions={regionViews}
@@ -308,7 +369,7 @@
       {#if status && !status.camera.connected}
         <div class="nocam">
           <b>Keine Kamera</b>
-          {#if status.camera.error}<code>{status.camera.error}</code>{/if}
+          {#if status.camera.error}<CopyError text={status.camera.error} context="USB-Kamera" code />{/if}
           {#if window.IsothermAndroid?.openPermissions}
             <button class="primary" onclick={() => window.IsothermAndroid?.openPermissions?.()}>Freigaben</button>
           {/if}
@@ -368,7 +429,7 @@
           {#if recording.dropped > 0}
             <div class="kv warn"><span>Verworfen</span><b>{recording.dropped}</b></div>
           {/if}
-          {#if recording.error}<p class="error">{recording.error}</p>{/if}
+          {#if recording.error}<CopyError text={recording.error} context="Aufnahme" />{/if}
         </div>
         <div class="row">
           <input bind:value={place} placeholder="Ort / Abschnitt" onkeydown={(e) => e.key === 'Enter' && setPlace()} />
@@ -398,7 +459,7 @@
           </ul>
         {/if}
       {/if}
-      {#if sessionError}<p class="error">{sessionError}</p>{/if}
+      {#if sessionError}<CopyError text={sessionError} context="Messung" />{/if}
     </details>
 
     <!-- Measuring regions --------------------------------------------------->
@@ -474,7 +535,97 @@
         <label class="check"><input type="checkbox" bind:checked={showSpots} /> Min/Max zeigen</label>
         <label class="check"><input type="checkbox" bind:checked={flip} /> Spiegeln</label>
         <label class="check"><input type="checkbox" bind:checked={rotate} /> 180° drehen</label>
+        <label class="check" title="Dreht das Wärmebild mit dem Handy, damit es aufrecht bleibt wie das Kamerabild"
+          ><input type="checkbox" bind:checked={follow} /> Folgt Handylage</label
+        >
       </div>
+    </details>
+
+    <!-- Phone camera overlay ---------------------------------------------->
+    <details open={camera.on}>
+      <summary>Kamerabild</summary>
+      {#if !cameraSupported()}
+        <p class="hint">Nur direkt auf dem Gerät verfügbar (Android-App oder localhost), nicht über das Netzwerk per http.</p>
+      {:else}
+        <div class="row">
+          {#if camera.on}
+            <button onclick={stopCamera}>Kamera aus</button>
+          {:else}
+            <button class="primary" onclick={startCamera}>Kamerabild einblenden</button>
+          {/if}
+        </div>
+        {#if camera.status === 'starting'}<p class="hint">Kamera startet …</p>{/if}
+        {#if camera.status === 'error'}<CopyError text={camera.error} context="Kamerabild" />{/if}
+        {#if camera.status === 'on'}
+          <div class="seg">
+            <button class:active={camera.mode === 'blend'} onclick={() => (camera.mode = 'blend')}>Überblenden</button>
+            <button class:active={camera.mode === 'edges'} onclick={() => (camera.mode = 'edges')}>Kanten</button>
+          </div>
+          <label class="slider"
+            >Stärke {Math.round(camera.strength * 100)} %
+            <input type="range" min="0" max="1" step="0.01" bind:value={camera.strength} /></label
+          >
+          <div class="row">
+            <button onclick={() => alignNow('full')} disabled={camera.busy || !frame}>
+              {camera.busy ? 'Richte aus …' : 'Automatisch ausrichten'}
+            </button>
+            <label class="check" title="Alle 3 s kleine Korrektur: der Versatz hängt vom Abstand ab"
+              ><input type="checkbox" bind:checked={camera.track} /> Nachführen</label
+            >
+          </div>
+          <p class="hint">
+            {#if camStored}
+              Übereinstimmung {Math.round(camStored.score * 100)} % –
+              {camStored.score >= GOOD_SCORE ? 'gut' : 'unsicher, ggf. unten nachjustieren'}.
+            {:else}
+              Noch nicht ausgerichtet: Motiv mit klaren Kanten (Fenster, Türrahmen, Personen) anvisieren und
+              „Automatisch ausrichten“.
+            {/if}
+            {#if camera.last && !camera.last.accepted}Letzte Suche verworfen ({Math.round(camera.last.score * 100)} %).{/if}
+          </p>
+          <div class="nudge">
+            <button onclick={() => adjust({ y: -0.01 })} title="Kamerabild nach oben">↑</button>
+            <button onclick={() => adjust({ x: -0.01 })} title="nach links">←</button>
+            <button onclick={() => adjust({ x: 0.01 })} title="nach rechts">→</button>
+            <button onclick={() => adjust({ y: 0.01 })} title="nach unten">↓</button>
+            <button onclick={() => adjust({ k: 1 / 1.02 })} title="Kamerabild größer">＋</button>
+            <button onclick={() => adjust({ k: 1.02 })} title="Kamerabild kleiner">－</button>
+            <button onclick={() => adjust({ rot: -0.5 })} title="gegen den Uhrzeigersinn">↺</button>
+            <button onclick={() => adjust({ rot: 0.5 })} title="im Uhrzeigersinn">↻</button>
+            <button class="ghost" onclick={() => resetAlign(sensors.screenAngle)}>Zurücksetzen</button>
+          </div>
+          <p class="hint">Die Ausrichtung wird je Handylage gespeichert und mit Messungen, Markierungen und Fotos abgelegt.</p>
+        {/if}
+      {/if}
+    </details>
+
+    <!-- Phone sensors ----------------------------------------------------->
+    <details>
+      <summary>Lage und GPS</summary>
+      <div class="row">
+        <label class="check"><input type="checkbox" checked={sensors.gpsOn} onchange={(e) => setGps(e.currentTarget.checked)} /> GPS</label>
+      </div>
+      {#if sensors.gpsError}<CopyError text={sensors.gpsError} context="GPS" />{/if}
+      <dl class="sensors">
+        {#if sensors.gps}
+          <dt>Ort</dt>
+          <dd>{sensors.gps.lat.toFixed(6)}, {sensors.gps.lon.toFixed(6)} (±{Math.round(sensors.gps.accuracy)} m)</dd>
+        {:else if sensors.gpsOn}
+          <dt>Ort</dt>
+          <dd>wird gesucht …</dd>
+        {/if}
+        {#if sensors.pose}
+          {#if sensors.pose.heading !== null}<dt>Blickrichtung</dt><dd>{Math.round(sensors.pose.heading)}°</dd>{/if}
+          <dt>Neigung</dt>
+          <dd>vor/zurück {Math.round(sensors.pose.beta - 90)}°, seitlich {Math.round(sensors.pose.gamma)}°</dd>
+        {:else}
+          <dt>Lage</dt>
+          <dd>kein Lagesensor</dd>
+        {/if}
+        <dt>Bildschirm</dt>
+        <dd>{sensors.screenAngle}°</dd>
+      </dl>
+      <p class="hint">Während einer Messung werden Lage, GPS und Kamera-Ausrichtung jede Sekunde mitgeschrieben (sensors.jsonl), außerdem an jeder Markierung und im Foto.</p>
     </details>
 
     <!-- Calibration ------------------------------------------------------->
@@ -527,10 +678,10 @@
           <p class="hint">Kalibriert {new Date(status.correction.created_ms).toLocaleString('de-DE')}</p>
         {/if}
       {/if}
-      {#if calError}<p class="error">{calError}</p>{/if}
+      {#if calError}<CopyError text={calError} context="Halo-Korrektur" />{/if}
     </details>
 
-    {#if server.error}<p class="error">Server: {server.error}</p>{/if}
+    {#if server.error}<CopyError text={`Server: ${server.error}`} context="Verbindung" />{/if}
   </aside>
 </main>
 
@@ -558,15 +709,36 @@
     text-align: center;
     pointer-events: none;
   }
+  .nudge {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 6px 0;
+  }
+  .nudge button {
+    min-width: 36px;
+  }
+  .slider {
+    display: grid;
+    gap: 4px;
+    margin: 8px 0;
+  }
+  .sensors {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 10px;
+    margin: 6px 0;
+    font-size: 13px;
+  }
+  .sensors dt {
+    color: var(--muted, #9aa3ad);
+  }
+  .sensors dd {
+    margin: 0;
+  }
   .nocam button {
     pointer-events: auto;
     margin-top: 4px;
-  }
-  .nocam code {
-    font-size: 13px;
-    color: #f0b37e;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
   }
   .livechart {
     flex: none;

@@ -113,6 +113,26 @@ dazu Orte, Markierungen (`M`) und Fotos (`P`).
   an derselben Bildstelle. Gesetzt wird im Anfangsbild der Auswertung.
 - Punkte, Felder und Bereich werden mit der Messung gespeichert (`analysis.json`).
 
+**Kamerabild** (am Handy, Abschnitt „Kamerabild“): legt das Bild der
+Handykamera über das Wärmebild, wahlweise **Überblenden** oder nur die
+**Kanten**, Stärke einstellbar. **Automatisch ausrichten** sucht Maßstab,
+Versatz und Drehung, bei denen die Kanten beider Bilder am besten
+übereinstimmen (am besten ein Motiv mit klaren Umrissen anvisieren: Fenster,
+Türrahmen, Personen). **Nachführen** korrigiert alle 3 s nach, denn der Versatz
+zwischen den beiden Kameras hängt vom Abstand zum Objekt ab. Mit den Pfeilen,
+＋/－ und ↺/↻ lässt sich von Hand nachjustieren. Die Ausrichtung wird je
+Handylage gespeichert. Mit **Folgt Handylage** (Anzeige) dreht sich das
+Wärmebild mit, wenn das Handy gedreht wird, und bleibt aufrecht wie das
+Kamerabild. Fotos enthalten die Überlagerung.
+
+**Lage und GPS:** Blickrichtung (Kompass), Neigung und mit „GPS“ der Ort.
+Während einer Messung jede Sekunde in `sensors.jsonl`, außerdem an jeder
+Markierung und als Zeile unter jedem Foto.
+
+**Fehlermeldungen** haben einen Knopf **Kopieren**: Er legt die Meldung mit
+Diagnosedaten (Versionen, Gerät, Freigaben, Status, letzte Server-Logzeilen)
+in die Zwischenablage, zum Weiterschicken.
+
 **Halo-Korrektur:** siehe unten.
 
 ## Wärmespiel
@@ -247,7 +267,11 @@ data/
   sessions/2026-12-18_153012_<name>/
     session.json                      Metadaten: Name, Notizen, Kamera, Zeiten, Zähler
     frames.isr                        alle Rohbilder, verlustfrei komprimiert
-    markers.jsonl                     eine Markierung pro Zeile (time_ms, seq, kind, label, note)
+    markers.jsonl                     eine Markierung pro Zeile (time_ms, seq, kind, label, note, sensors)
+    sensors.jsonl                     Handy-Sensoren etwa jede Sekunde (nur aus der App/am Handy):
+                                      seq, time_ms, screen_angle, view_turn, pose {alpha, beta,
+                                      gamma, heading}, gps {lat, lon, accuracy, altitude},
+                                      camera {scale, rotation, cx, cy, score} (Ausrichtung Kamerabild)
     flatfield-<seq>.bin               Kalibrierung, gültig ab Bild <seq>
     analysis.json                     Messpunkte/-felder und Bereich der Auswertung
     index.bin                         Bildindex für die Auswertung (Cache, wird neu erzeugt)
@@ -291,10 +315,12 @@ for _, m in marks.iterrows():
 |---|---|---|
 | GET | `/ws` | WebSocket, ein Binärpaket `ISO1` pro Bild |
 | GET | `/api/status` | Kamera, Korrektur, laufende Messung, freier Speicher |
+| GET | `/api/diagnostics` | Version, System, letzte Logzeilen (für Fehlerberichte) |
 | POST | `/api/calibrate` | `{frames, radius}`, wartet bis fertig, liefert Bericht |
 | POST/DELETE | `/api/correction` | `{enabled}` / Kalibrierung löschen |
 | POST | `/api/session/start` | `{name, notes, every}` |
-| POST | `/api/session/marker` | `{label, kind, note}` |
+| POST | `/api/session/marker` | `{label, kind, note, sensors?}` |
+| POST | `/api/session/sensors` | beliebiges JSON-Objekt → eine Zeile in `sensors.jsonl` (mit `seq`, `server_ms`) |
 | POST | `/api/session/stop` | |
 | GET | `/api/sessions` | Liste |
 | GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes}` / löschen |

@@ -7,6 +7,7 @@ pub mod capture;
 pub mod export;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod launch;
+pub mod logbuf;
 pub mod pipeline;
 pub mod session;
 pub mod ui;

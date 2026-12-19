@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyError from './CopyError.svelte'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
@@ -456,7 +457,7 @@
     <footer>
       {sessions.length} Messungen · {fmtBytes(totalBytes)}
       {#if server.status?.disk}<br />{fmtBytes(server.status.disk.free)} frei von {fmtBytes(server.status.disk.total)}{/if}
-      {#if listError}<p class="error">{listError}</p>{/if}
+      {#if listError}<CopyError text={listError} context="Messungen" />{/if}
     </footer>
   </nav>
 
@@ -627,7 +628,7 @@
                 <button onclick={downloadCsv}>⤓ CSV</button>
               {/if}
             </div>
-            {#if trackError}<p class="error">{trackError}</p>{/if}
+            {#if trackError}<CopyError text={trackError} context="Auswertung" />{/if}
             {#if result && result.time_ms.length}
               <div class:dim={stale}>
                 <TimeChart
@@ -663,7 +664,7 @@
             Für Python/NumPy: <code>isotherm export {meta.id}</code> (auch mit den heruntergeladenen Rohdaten:
             <code>isotherm export pfad/zum/ordner</code>).
           </p>
-          {#if loadError}<p class="error">{loadError}</p>{/if}
+          {#if loadError}<CopyError text={loadError} context="Messung laden" />{/if}
         </section>
       {/if}
     {/if}

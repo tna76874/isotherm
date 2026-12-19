@@ -174,6 +174,7 @@ export: $(BIN) ## Messung nach NumPy/CSV exportieren (SESSION=id, CELSIUS=1)
 test: setup $(WEB_STAMP) $(GAME_STAMP) ## Alle Tests und Prüfungen
 	cargo test --quiet $(FEATURES)
 	cd web && npm run check
+	cd web && npm test
 	@printf "$(G)✓ Alle Tests bestanden.$(N)\n"
 
 .PHONY: fmt

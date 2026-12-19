@@ -96,6 +96,8 @@ export interface Marker {
   label: string
   note: string
   kind: string
+  /** Phone sensors at that moment (see sensors.svelte.ts). */
+  sensors?: Record<string, unknown>
 }
 
 export interface CalibrationReport {
@@ -126,7 +128,9 @@ export const api = {
   startSession: (name: string, notes: string, every: number) =>
     call<SessionMeta>('POST', '/api/session/start', { name, notes, every }),
   stopSession: () => call<SessionMeta>('POST', '/api/session/stop'),
-  marker: (label: string, kind: string, note = '') => call<Marker>('POST', '/api/session/marker', { label, kind, note }),
+  marker: (label: string, kind: string, note = '', sensors?: Record<string, unknown>) =>
+    call<Marker>('POST', '/api/session/marker', { label, kind, note, sensors }),
+  sensors: (data: Record<string, unknown>) => call<void>('POST', '/api/session/sensors', data),
   sessions: () => call<SessionMeta[]>('GET', '/api/sessions'),
   updateSession: (id: string, patch: { name?: string; notes?: string }) =>
     call<SessionMeta>('PATCH', `/api/sessions/${encodeURIComponent(id)}`, patch),

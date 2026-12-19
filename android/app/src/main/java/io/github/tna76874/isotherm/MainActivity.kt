@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.IntentFilter
@@ -226,6 +228,17 @@ class MainActivity : Activity() {
         /** Permission states as JSON: {"usb":"granted|missing|no_device", "camera":…, …}. */
         @JavascriptInterface
         fun permissions(): String = Permissions.json(this@MainActivity)
+
+        /** Copies an error report to the clipboard (the WebView clipboard API is unreliable). */
+        @JavascriptInterface
+        fun copyText(label: String, text: String) {
+            main.post {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText(label, text))
+                // Android 13+ shows its own confirmation.
+                if (Build.VERSION.SDK_INT < 33) Toast.makeText(this@MainActivity, "Kopiert", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         @JavascriptInterface
         fun saveFile(name: String, mime: String, base64: String) {
