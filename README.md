@@ -433,6 +433,36 @@ Nachbarbilds ist). Die Ausrichtung steht in `session.json` unter `orientation`
 (ab Bildnummer `from_seq`: erst spiegeln, wenn `flip`, dann `turn` mal 90° im
 Uhrzeigersinn). Beides ist im Rohdaten-Export und beim Import dabei.
 
+## Sensoren: Bewegung, Drehung, Stockwerk, Licht
+
+Während einer Messung zeichnet das Gerät **alle Sensoren auf, die es hat**, damit
+sich später (auch von einem KI-Agenten) nachvollziehen lässt, wohin die Kamera
+zeigte, ob man ging oder stand und auf welchem Stockwerk man war:
+
+- **Android-App:** jeder Sensor des Handys, nativ im Hintergrund (läuft auch bei
+  ausgeschaltetem Bildschirm weiter): Gyroskop, Beschleunigung (mit und ohne
+  Schwerkraft), Lage (Drehvektor), Kompass, Luftdruck, Licht, Abstand,
+  Schrittzähler, falls vorhanden Temperatur und Luftfeuchte. Bewegung mit 50 Hz,
+  Kompass mit 20 Hz, der Rest mit 5 Hz. Eine Freigabe ist dafür nicht nötig.
+- **Browser (PC, andere Handys):** was der Browser hergibt, meist Beschleunigung,
+  Drehrate und Lage (Generic Sensor API bzw. `devicemotion`/`deviceorientation`).
+
+Beim Beenden (und beim Import) schreibt Isotherm zwei Dateien für Leser, die
+nicht dabei waren:
+
+- **`frames.csv`**: eine Zeile je Wärmebild mit allem, was zu diesem Moment
+  bekannt ist: Temperaturen, Ausrichtung des Bilds, **Blickrichtung der Kamera**
+  (Kompass, nach oben/unten), Neigung, **in Bewegung ja/nein**, Schritte,
+  Luftdruck, **Höhe gegenüber dem Start und geschätztes Stockwerk**, Licht, GPS,
+  Kamerabild.
+- **`README.md`**: was in der Messung steckt (Kurzfassung wie „Stockwerk 0 bis 1,
+  42 Schritte“), Bedeutung jeder Datei und Spalte, Einheiten und Achsen.
+
+Die Rohwerte stehen in `motion.csv` (`time_ms,sensor,v0..v4,accuracy`), welche
+Sensoren es gab in `sensors.json`. Alles ist im Rohdaten-Export dabei.
+Stockwerke werden aus dem Luftdruck geschätzt (etwa 0,12 hPa je Meter, 3 m je
+Stockwerk). Wetteränderungen verschieben die Höhe über Stunden langsam.
+
 ## Diktiergerät (Ton zur Messung)
 
 Mit **„Ton mitschneiden“** (im Bereich *Messung*, normalerweise an) läuft beim
@@ -521,6 +551,10 @@ for _, m in marks.iterrows():
 | POST | `/api/session/start` | `{name, notes, every}` |
 | POST | `/api/session/marker` | `{label, kind, note, sensors?}` |
 | POST | `/api/session/sensors` | beliebiges JSON-Objekt → eine Zeile in `sensors.jsonl` (mit `seq`, `server_ms`) |
+| POST | `/api/session/motion` | Zeilen `time_ms,sensor,v0,v1,v2,v3,v4,accuracy` → `motion.csv` |
+| POST | `/api/session/motion-info` | JSON: welche Sensoren das Gerät hat → `sensors.json` |
+| POST | `/api/session/orientation` | `{"turn":0-3,"flip":bool}`: Ausrichtung ab dem nächsten Bild |
+| POST | `/api/session/camera?seq=…` | JPEG: Kamerabild zum Wärmebild `seq` (mit `width`, `height`, `t` = Abbildung) |
 | POST | `/api/session/stop` | |
 | GET | `/api/sessions` | Liste |
 | GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes}` / löschen |

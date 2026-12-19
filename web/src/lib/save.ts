@@ -15,6 +15,9 @@ declare global {
       audioStart?(sessionId: string, startMs: number): string
       audioStop?(): string
       audioState?(): string
+      /** All phone sensors into the session folder (motion.csv, sensors.json). */
+      sensorsStart?(sessionId: string): string
+      sensorsStop?(): void
     }
   }
 }

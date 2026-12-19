@@ -32,7 +32,7 @@ impl std::ops::Deref for Index {
 }
 
 impl Index {
-    fn open(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn open(dir: &Path) -> io::Result<Self> {
         let f = File::open(dir.join("frames.isr"))?;
         let mut idx = Self { dir: dir.to_path_buf(), core: core::Index::open(&f)?, flatfield_files: 0 };
         idx.load_flatfields()?;

@@ -9,6 +9,12 @@
 //!   sensors.jsonl       phone sensors about once a second: orientation, GPS,
 //!                       camera overlay alignment (only when sent by the app)
 //!   flatfield-<seq>.bin flat-field correction active from frame <seq> on
+//!   motion.csv          every sensor reading of the device (gyroscope,
+//!                       accelerometer, pressure, light, ...), sensors.json
+//!                       says which sensors there are
+//!   camera.mjpg/.jsonl  camera picture of every frame
+//!   frames.csv          one row per frame with everything known (derive.rs)
+//!   README.md           what is in the folder, for people and agents
 //! ```
 
 use std::fs::{self, File, OpenOptions};
@@ -434,6 +440,22 @@ impl Recorder {
         Ok(Some(pic))
     }
 
+    /// Appends sensor readings (motion.csv rows) sent by the page.
+    pub fn add_motion(&mut self, rows: &str) -> io::Result<()> {
+        let path = self.dir.join("motion.csv");
+        let fresh = !path.exists();
+        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+        if fresh {
+            f.write_all(b"time_ms,sensor,v0,v1,v2,v3,v4,accuracy\n")?;
+        }
+        f.write_all(rows.as_bytes())
+    }
+
+    /// Which sensors the page records (sensors.json), unless the app wrote it.
+    pub fn set_motion_info(&mut self, info: &serde_json::Value) -> io::Result<()> {
+        fs::write(self.dir.join("sensors.json"), serde_json::to_vec_pretty(info).map_err(io::Error::other)?)
+    }
+
     /// Appends one line of phone sensor data (orientation, GPS, …).
     pub fn add_sensors(&mut self, line: &serde_json::Value) -> io::Result<()> {
         let mut f = OpenOptions::new()
@@ -471,6 +493,9 @@ impl Recorder {
         self.meta.ended_ms = Some(now_ms);
         self.meta.ended = Some(local_time(now_ms));
         self.write_meta()?;
+        if let Err(e) = crate::derive::write(&self.dir) {
+            tracing::warn!("could not write frames.csv/README.md: {e}");
+        }
         tracing::info!(
             "session {} stopped: {} frames",
             self.meta.id,
@@ -743,6 +768,10 @@ fn place(sessions: &Path, tmp: &Path, top: String) -> Result<String, ImportError
         fs::write(tmp.join("session.json"), serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?)?;
     }
     fs::rename(tmp, sessions.join(&id))?;
+    // Older exports have no frames.csv / README.md yet (or an older one).
+    if let Err(e) = crate::derive::write(&sessions.join(&id)) {
+        tracing::warn!("import {id}: could not write frames.csv: {e}");
+    }
     Ok(id)
 }
 

@@ -365,6 +365,16 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun audioStop(): String = ServerService.instance?.stopAudio() ?: ""
 
+        /** Records all phone sensors into the session folder; "" or an error. */
+        @JavascriptInterface
+        fun sensorsStart(sessionId: String): String = ServerService.instance?.startSensors(sessionId) ?: "Dienst läuft nicht"
+
+        /** Ends the sensor recording (files complete). */
+        @JavascriptInterface
+        fun sensorsStop() {
+            ServerService.instance?.stopSensors()
+        }
+
         /** The running sound track as JSON, or "". */
         @JavascriptInterface
         fun audioState(): String = ServerService.instance?.audioState() ?: ""

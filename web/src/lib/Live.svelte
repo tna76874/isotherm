@@ -33,6 +33,7 @@
     cameraVideo,
   } from './camera.svelte'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
+  import { motion, resumeMotion, startMotion, stopMotion } from './motion.svelte'
   import { camrec, capture, flushCamrec, resetCamrec, saveCamrecSettings } from './camrec.svelte'
   import { voice, voiceSupported, startVoice, stopVoice, resumeVoice, saveVoiceSettings } from './voice.svelte'
 
@@ -295,6 +296,7 @@
       const meta = await api.startSession(sessionName, sessionNotes, recordEvery, { ...view })
       markers = []
       resetCamrec()
+      startMotion(meta.id)
       if (voice.auto && voiceSupported()) startVoice(meta.id)
       // The analysis opens with the measuring regions placed here.
       if (regions.length) await api.putAnalysis(meta.id, { regions, from: 0 }).catch(() => {})
@@ -304,6 +306,11 @@
     }
     poll()
   }
+
+  $effect(() => {
+    const id = recording?.id
+    if (id) untrack(() => resumeMotion(id))
+  })
 
   // The measurement keeps which way round the image was shown.
   const viewKey = $derived(`${view.turn}:${view.flip}`)
@@ -317,6 +324,7 @@
     // A note being spoken still belongs to this measurement.
     await stopVoice()
     await flushCamrec()
+    await stopMotion()
     try {
       const meta = await api.stopSession()
       lastStopped = meta.id
@@ -531,6 +539,7 @@
             </div>
           {/if}
           {#if camrec.error}<CopyError text={camrec.error} context="Kamerabild" />{/if}
+          {#if motion.error}<CopyError text={motion.error} context="Sensoren" />{/if}
           {#if status?.disk}
             <div class="kv"><span>Frei</span><b>{fmtBytes(status.disk.free)}</b></div>
           {/if}

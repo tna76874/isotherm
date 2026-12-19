@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod api;
 pub mod capture;
+pub mod derive;
 pub mod export;
 pub mod launch;
 pub mod logbuf;

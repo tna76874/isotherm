@@ -52,6 +52,29 @@ class ServerService : Service() {
             private set
     }
 
+    // --- all sensors of the phone during a measurement ----------------------------
+
+    private var sensorLog: SensorLogger? = null
+
+    /** Starts writing motion.csv / sensors.json into the session folder; "" or an error. */
+    @Synchronized
+    fun startSensors(sessionId: String): String {
+        val base = storageDir ?: return "Kein Speicherort"
+        val dir = File(base, "sessions/$sessionId")
+        if (sessionId.contains('/') || !dir.isDirectory) return "Messung $sessionId nicht gefunden"
+        return try {
+            (sensorLog ?: SensorLogger(this).also { sensorLog = it }).start(dir)
+            ""
+        } catch (e: Exception) {
+            "Sensoren: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    @Synchronized
+    fun stopSensors() {
+        sensorLog?.stop()
+    }
+
     // --- sound track of a measurement ----------------------------------------------
     // Recorded here rather than in the web view, so it goes on with the screen off.
 
@@ -275,6 +298,7 @@ class ServerService : Service() {
 
     override fun onDestroy() {
         stopAudio()
+        stopSensors()
         instance = null
         unregisterReceiver(usbReceiver)
         disconnect()

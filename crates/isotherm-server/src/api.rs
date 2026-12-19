@@ -36,6 +36,8 @@ pub fn routes() -> Router<Shared> {
         )
         .route("/api/sessions/{id}/files/{name}", get(get_media))
         .route("/api/session/orientation", post(set_orientation))
+        .route("/api/session/motion", post(add_motion))
+        .route("/api/session/motion-info", post(set_motion_info))
         .route(
             "/api/session/camera",
             post(add_camera).layer(axum::extract::DefaultBodyLimit::max(32 << 20)),
@@ -349,6 +351,40 @@ async fn add_voice(
     };
     match res {
         Ok(()) => Json(m).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Sensor readings from the page: motion.csv rows `time_ms,sensor,v0..v4,accuracy`.
+async fn add_motion(State(s): State<Shared>, body: String) -> Response {
+    let ok = |l: &str| {
+        let mut f = l.split(',');
+        f.next().is_some_and(|t| t.parse::<u64>().is_ok())
+            && f.next().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            && l.split(',').count() == 8
+    };
+    let mut rows = String::with_capacity(body.len());
+    for l in body.lines().filter(|l| ok(l)) {
+        rows.push_str(l);
+        rows.push('\n');
+    }
+    let mut p = s.pipeline.lock().unwrap();
+    let Some(rec) = p.recorder.as_mut() else {
+        return err(StatusCode::CONFLICT, "not recording");
+    };
+    match rec.add_motion(&rows) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn set_motion_info(State(s): State<Shared>, Json(v): Json<serde_json::Value>) -> Response {
+    let mut p = s.pipeline.lock().unwrap();
+    let Some(rec) = p.recorder.as_mut() else {
+        return err(StatusCode::CONFLICT, "not recording");
+    };
+    match rec.set_motion_info(&v) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
