@@ -17,7 +17,6 @@ isotherm-core = { path = "../isotherm-core" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
-libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
 tokio-stream = "0.1"
@@ -29,9 +28,27 @@ rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Media_MediaFoundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Console",
+] }
+
 [features]
 # Builds the web UI (web/dist and web/dist-game) into the binary, so a single
 # file runs everywhere. Build the UI first: `make build` does both.
 embed = ["embed-app", "embed-game"]
 embed-app = ["dep:rust-embed", "dep:mime_guess"]
 embed-game = ["dep:rust-embed", "dep:mime_guess"]
+# Own app window (WebView2 on Windows, WebKitGTK on Linux) instead of a browser
+# window: for the Windows build and the Flatpak. Needs webkit2gtk-4.1 on Linux.
+window = ["dep:wry", "dep:tao"]

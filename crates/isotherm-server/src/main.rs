@@ -1,3 +1,7 @@
+// Windows build with its own window: no console window on double-click
+// (output still reaches a terminal it was started from, see attach_console).
+#![cfg_attr(all(windows, feature = "window"), windows_subsystem = "windows")]
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -50,7 +54,13 @@ struct SourceArgs {
 impl SourceArgs {
     fn source(self) -> Source {
         if let Some(p) = self.usb {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             return Source::Usb(Some(p).filter(|p| !p.as_os_str().is_empty()));
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let _ = p;
+                eprintln!("--usb is only available on Linux; using the camera driver instead");
+            }
         }
         match (self.demo, self.replay, self.device) {
             (true, _, _) => Source::Demo,
@@ -108,13 +118,21 @@ struct LaunchArgs {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    attach_console();
     tracing_subscriber::fmt()
         .with_writer(|| isotherm_server::logbuf::Tee(std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let cli = Cli::parse();
+    // Started without arguments from a desktop (Windows double-click, Flatpak
+    // with its own window): open the measuring app.
+    let cli = if (cfg!(windows) || cfg!(feature = "window")) && std::env::args_os().len() <= 1 {
+        Cli::parse_from(["isotherm", "app"])
+    } else {
+        Cli::parse()
+    };
     match cli.cmd {
         Some(Cmd::Export(a)) => export::run(a),
         Some(Cmd::App(a)) => launch(a, Ui::App).await,
@@ -139,7 +157,6 @@ async fn run_server(a: ServeArgs) -> anyhow::Result<()> {
     .await
 }
 
-#[cfg(target_os = "linux")]
 async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
     use isotherm_server::launch;
 
@@ -153,6 +170,28 @@ async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
     };
     let url = format!("http://{host}:{}/", addr.port());
     println!("Isotherm läuft: {url}   (Daten: {})", data.display());
+    let opts = Options {
+        source: a.source.source(),
+        listen: addr,
+        web: a.web,
+        ui,
+        data: data.clone(),
+    };
+
+    // Own window: the server runs in the background and stops when the window
+    // is closed (a running recording is finished cleanly first).
+    #[cfg(feature = "window")]
+    if !a.no_window {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(opts, listener, async move {
+            let _ = stopped.await;
+        }));
+        // GTK and WebView2 need the main thread, which is this one.
+        let shown = isotherm_server::window::run(&url, ui, &data);
+        let _ = stop.send(());
+        server.await??;
+        return shown;
+    }
 
     let window = if a.no_window {
         None
@@ -168,13 +207,6 @@ async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
                 None
             }
         }
-    };
-    let opts = Options {
-        source: a.source.source(),
-        listen: addr,
-        web: a.web,
-        ui,
-        data,
     };
     serve(opts, listener, async move {
         match window {
@@ -194,7 +226,12 @@ async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
     .await
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn launch(_: LaunchArgs, _: Ui) -> anyhow::Result<()> {
-    anyhow::bail!("desktop start is only available on Linux")
+/// With `windows_subsystem = "windows"` there is no console; when started from
+/// a terminal, write to that one.
+#[cfg(windows)]
+fn attach_console() {
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
 }

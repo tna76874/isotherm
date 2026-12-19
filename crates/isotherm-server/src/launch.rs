@@ -22,6 +22,24 @@ fn which(name: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&path)
         .map(|d| d.join(name))
         .find(|p| p.is_file())
+        .or_else(|| windows_browser(name))
+}
+
+/// Edge and Chrome on Windows are not on PATH, but at fixed places.
+fn windows_browser(name: &str) -> Option<std::path::PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let rel = match name {
+        "microsoft-edge" => r"Microsoft\Edge\Application\msedge.exe",
+        "google-chrome" => r"Google\Chrome\Application\chrome.exe",
+        _ => return None,
+    };
+    ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|d| Path::new(&d).join(rel))
+        .find(|p| p.is_file())
 }
 
 /// A browser window we started and can wait for, or `None` if the system
@@ -73,17 +91,27 @@ pub fn open(url: &str, ui: Ui, profile: &Path) -> std::io::Result<Option<Child>>
             .map(Some);
     }
     tracing::info!("opening {url} in the default browser");
-    Command::new("xdg-open")
-        .arg(url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else {
+        Command::new("xdg-open")
+    };
+    cmd.arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     Ok(None)
 }
 
 /// Default data directory for desktop use: `$XDG_DATA_HOME/isotherm` or
-/// `~/.local/share/isotherm`.
+/// `~/.local/share/isotherm`; on Windows `%LOCALAPPDATA%\Isotherm`.
 pub fn default_data_dir() -> std::path::PathBuf {
+    if cfg!(windows) {
+        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+            return Path::new(&d).join("Isotherm");
+        }
+    }
     if let Some(d) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
         return Path::new(&d).join("isotherm");
     }

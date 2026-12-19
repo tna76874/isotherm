@@ -30,6 +30,10 @@ jobs:
         run: cargo test --workspace --features isotherm-server/embed
       - name: Android library compiles
         run: cargo check --release --target aarch64-linux-android -p isotherm-android
+      - name: Windows build compiles (camera, own window)
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo check --target x86_64-pc-windows-gnu -p isotherm-server --features window
 
   # Builds the APK (debug-signed) like the release does. On main this also fills
   # the Rust and Gradle caches: a tag build may only read caches of its own tag

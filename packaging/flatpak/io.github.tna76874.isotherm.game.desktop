@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wärmespiel
+GenericName=Wärmebild-Spiel
+Comment=Bewegungsspiele vor der Wärmebildkamera, im Vollbild
+Exec=isotherm game
+Icon=io.github.tna76874.isotherm
+Terminal=false
+Categories=Game;KidsGame;
+Keywords=Spiel;Wärmebild;Kinder;

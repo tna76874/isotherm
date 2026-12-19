@@ -6,21 +6,25 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use isotherm_core::{record, synth, wire, ThermalFrame, UVC_HEIGHT, WIDTH};
+use isotherm_core::{record, synth, wire, ThermalFrame};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use isotherm_core::{UVC_HEIGHT, WIDTH};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::pipeline::Pipeline;
 use crate::session::Camera;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::v4l2::{self, Device};
 
 pub type Packet = Arc<Vec<u8>>;
 
 #[derive(Clone, Debug)]
 pub enum Source {
-    /// A specific V4L2 node.
+    /// A specific V4L2 node (Linux), or part of the camera name (Windows).
     Device(PathBuf),
-    /// Probe /dev/video* for the first node that accepts 256x384 YUYV.
+    /// Probe /dev/video* for the first node that accepts 256x384 YUYV
+    /// (Windows: the 0bda:5830 camera, else any camera with that format).
     Auto,
     /// Synthetic frames, no hardware needed.
     Demo,
@@ -111,7 +115,7 @@ impl Shared {
         }
     }
 
-    fn set_status(&self, f: impl FnOnce(&mut Status)) {
+    pub(crate) fn set_status(&self, f: impl FnOnce(&mut Status)) {
         f(&mut self.status.lock().unwrap());
     }
 }
@@ -123,14 +127,14 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-struct Counter {
+pub(crate) struct Counter {
     seq: u32,
     window_start: Instant,
     window_frames: u32,
 }
 
 impl Counter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             seq: 0,
             window_start: Instant::now(),
@@ -138,7 +142,7 @@ impl Counter {
         }
     }
 
-    fn publish(&mut self, shared: &Shared, raw: &ThermalFrame) {
+    pub(crate) fn publish(&mut self, shared: &Shared, raw: &ThermalFrame) {
         self.seq = self.seq.wrapping_add(1);
         self.window_frames += 1;
         let t = now_ms();
@@ -265,6 +269,7 @@ fn run_replay(dir: &std::path::Path, shared: &Shared) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn candidates(source: &Source) -> Vec<PathBuf> {
     match source {
         Source::Device(p) => vec![p.clone()],
@@ -291,6 +296,7 @@ fn candidates(source: &Source) -> Vec<PathBuf> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn open_any(source: &Source) -> Result<(PathBuf, Device), String> {
     let mut errors = Vec::new();
     for path in candidates(source) {
@@ -306,6 +312,21 @@ fn open_any(source: &Source) -> Result<(PathBuf, Device), String> {
     }
 }
 
+#[cfg(windows)]
+fn run_camera(source: Source, shared: &Shared) {
+    let filter = match source {
+        Source::Device(p) => Some(p.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    crate::msmf::run(filter, shared)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+fn run_camera(_: Source, shared: &Shared) {
+    shared.set_status(|s| s.error = Some("camera access is not supported on this system".into()));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn run_camera(source: Source, shared: &Shared) {
     let mut counter = Counter::new();
     let mut last_error = String::new();

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Isotherm
+GenericName=Wärmebildkamera
+Comment=Live-Wärmebild, Messungen aufnehmen und auswerten
+Exec=isotherm app
+Icon=io.github.tna76874.isotherm
+Terminal=false
+Categories=Science;Utility;
+Keywords=Wärmebild;Thermal;Kamera;Messung;

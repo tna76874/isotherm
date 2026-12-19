@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.tna76874.isotherm</id>
+  <name>Isotherm</name>
+  <summary>Wärmebildkamera: live ansehen, messen, aufnehmen und auswerten</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <launchable type="desktop-id">io.github.tna76874.isotherm.desktop</launchable>
+  <url type="homepage">https://github.com/tna76874/isotherm</url>
+  <description>
+    <p>
+      Zeigt das Bild einer USB-Wärmebildkamera (256×192, UVC 0bda:5830) live an,
+      mit Messpunkten, Messfeldern, verlustfreier Aufnahme aller Rohdaten und
+      Auswertung. Dazu ein Wärmespiel für Kinder.
+    </p>
+  </description>
+  <content_rating type="oars-1.1"/>
+</component>

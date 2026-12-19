@@ -217,6 +217,18 @@ _package:
 ANDROID_ABIS ?= arm64-v8a armeabi-v7a x86_64
 
 .PHONY: android
+.PHONY: flatpak
+flatpak: $(WEB_STAMP) $(GAME_STAMP) ## Flatpak bauen und für diesen Benutzer installieren (braucht flatpak-builder)
+	$(call need,flatpak-builder,Installieren: sudo apt install flatpak-builder)
+	flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+	flatpak-builder --user --install-deps-from=flathub --force-clean --install flatpak-build packaging/flatpak/io.github.tna76874.isotherm.yml
+	@printf "$(G)✓ Installiert.$(N) Starten: flatpak run io.github.tna76874.isotherm (Spiel: … game)\n"
+
+.PHONY: windows-check
+windows-check: ## Prüfen, ob der Windows-Build kompiliert (ohne Windows)
+	rustup target add x86_64-pc-windows-gnu
+	cargo check --target x86_64-pc-windows-gnu -p isotherm-server --features window
+
 android: $(WEB_STAMP) ## Android-APK bauen (braucht ANDROID_HOME, NDK, cargo-ndk, gradle)
 	@test -n "$${ANDROID_HOME:-}" || { printf "$(R)Fehler:$(N) ANDROID_HOME ist nicht gesetzt (Android-SDK).\n" >&2; exit 1; }
 	$(call need,cargo-ndk,Installieren: cargo install cargo-ndk)

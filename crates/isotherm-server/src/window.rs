@@ -1,0 +1,83 @@
+//! Own app window with a web view (feature `window`): WebView2 on Windows,
+//! WebKitGTK on Linux (also inside the Flatpak, where no browser of the host
+//! can be started). Blocks until the window is closed.
+
+use std::path::{Path, PathBuf};
+
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::{Fullscreen, WindowBuilder};
+use wry::{WebContext, WebViewBuilder};
+
+use crate::ui::Ui;
+
+/// Where downloads (CSV, photos, raw data) go: ~/Downloads/Isotherm.
+fn download_dir() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let downloads = std::env::var_os("XDG_DOWNLOAD_DIR")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    downloads.join("Isotherm")
+}
+
+pub fn run(url: &str, ui: Ui, data: &Path) -> anyhow::Result<()> {
+    let mut event_loop = EventLoop::new();
+    let title = match ui {
+        Ui::App => "Isotherm",
+        Ui::Game => "Wärmespiel",
+    };
+    let mut wb = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1400.0, 900.0));
+    if ui == Ui::Game {
+        wb = wb.with_fullscreen(Some(Fullscreen::Borderless(None)));
+    }
+    let window = wb.build(&event_loop)?;
+
+    // Browser data (local storage: view settings, regions) next to the measurements.
+    let mut context = WebContext::new(Some(data.join(match ui {
+        Ui::App => "webview-app",
+        Ui::Game => "webview-game",
+    })));
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url(url)
+        .with_autoplay(true)
+        .with_download_started_handler(|url, path| {
+            let dir = download_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let name = path
+                .file_name()
+                .map(|n| n.to_owned())
+                .unwrap_or_else(|| "isotherm-download".into());
+            *path = dir.join(name);
+            tracing::info!("download {url} -> {}", path.display());
+            true
+        });
+
+    #[cfg(target_os = "linux")]
+    let _webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| anyhow::anyhow!("no GTK container"))?;
+        builder.build_gtk(vbox)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _webview = builder.build(&window)?;
+
+    event_loop.run_return(|event, _, flow| {
+        *flow = ControlFlow::Wait;
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *flow = ControlFlow::Exit;
+        }
+    });
+    Ok(())
+}

@@ -44,6 +44,21 @@ pub fn routes() -> Router<Shared> {
 }
 
 /// Free and total bytes on the file system holding `path`.
+#[cfg(windows)]
+fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir = if path.exists() { path.to_path_buf() } else { std::path::PathBuf::from(".") };
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    unsafe {
+        GetDiskFreeSpaceExW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut free), Some(&mut total), None).ok()?;
+    }
+    Some((free, total))
+}
+
+/// Free and total bytes on the file system holding `path`.
+#[cfg(unix)]
 fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;

@@ -1,0 +1,53 @@
+# Flatpak of the desktop app (own window via WebKitGTK, UI built in).
+#
+# The web UI must be built before (web/dist, web/dist-game): `make flatpak`
+# does that, the release pipeline downloads it from its web job.
+# Cargo fetches the crates during the build (--share=network); fine for our own
+# bundles, Flathub would need vendored sources instead.
+
+id: io.github.tna76874.isotherm
+runtime: org.gnome.Platform
+runtime-version: "48"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: isotherm
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Thermal camera: /dev/video* (V4L2) and /dev/bus/usb (direct USB access)
+  - --device=all
+  # Local server for the window; with --listen 0.0.0.0:8080 also for phones/tablets
+  - --share=network
+  # Photos, CSV and raw data from the download buttons
+  - --filesystem=xdg-download/Isotherm:create
+
+modules:
+  - name: isotherm
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/isotherm/cargo-home
+    build-commands:
+      - cargo build --release --locked -p isotherm-server --features embed,window
+      - install -Dm755 target/release/isotherm /app/bin/isotherm
+      - install -Dm644 packaging/flatpak/io.github.tna76874.isotherm.desktop /app/share/applications/io.github.tna76874.isotherm.desktop
+      - install -Dm644 packaging/flatpak/io.github.tna76874.isotherm.game.desktop /app/share/applications/io.github.tna76874.isotherm.game.desktop
+      - install -Dm644 packaging/linux/isotherm.svg /app/share/icons/hicolor/scalable/apps/io.github.tna76874.isotherm.svg
+      - install -Dm644 packaging/flatpak/io.github.tna76874.isotherm.metainfo.xml /app/share/metainfo/io.github.tna76874.isotherm.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - web/node_modules
+          - android
+          - .flatpak-builder
+          - flatpak-build
+          - data

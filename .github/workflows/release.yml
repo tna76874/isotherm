@@ -1,6 +1,8 @@
 # Builds everything for a release when a tag v* is pushed (or by hand):
 #   - Linux: single-file programs for x86_64 and arm64 (Raspberry Pi with a
 #     64-bit system), with app and game built in
+#   - Linux desktop: Flatpak bundle (own window, WebKitGTK)
+#   - Windows: one .exe (own window, WebView2; camera via Media Foundation)
 #   - Android: signed APK, installable and updatable with Obtainium
 # and attaches them to a GitHub release.
 
@@ -91,6 +93,48 @@ jobs:
           name: linux-${{ matrix.name }}
           path: isotherm-*.tar.gz
 
+  windows:
+    needs: web
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+      - name: Build
+        run: cargo build --release --locked -p isotherm-server --features embed,window
+      - name: Package
+        shell: bash
+        run: cp target/release/isotherm.exe "isotherm-${VERSION}-windows-x86_64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: isotherm-*.exe
+
+  flatpak:
+    needs: web
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-48
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/io.github.tna76874.isotherm.yml
+          bundle: isotherm-${{ env.VERSION }}-linux-x86_64.flatpak
+          # Reuses the runtime download and unchanged modules between releases.
+          cache-key: flatpak-builder-${{ hashFiles('packaging/flatpak/*.yml') }}
+
   android:
     needs: web
     runs-on: ubuntu-latest
@@ -152,7 +196,7 @@ jobs:
           path: isotherm-*.apk
 
   release:
-    needs: [linux, android]
+    needs: [linux, windows, flatpak, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -168,3 +212,5 @@ jobs:
           files: |
             out/*.apk
             out/*.tar.gz
+            out/*.exe
+            out/*.flatpak

@@ -5,7 +5,6 @@ pub mod analysis;
 pub mod api;
 pub mod capture;
 pub mod export;
-#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod launch;
 pub mod logbuf;
 pub mod pipeline;
@@ -13,7 +12,12 @@ pub mod session;
 pub mod ui;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod uvc;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod v4l2;
+#[cfg(windows)]
+mod msmf;
+#[cfg(feature = "window")]
+pub mod window;
 
 use std::future::Future;
 use std::net::SocketAddr;

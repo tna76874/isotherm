@@ -9,7 +9,7 @@ Erwachsene vor der Kamera, bedient nur mit der warmen Hand.
 |---|---|
 | **Mess-App** | Live-Bild mit Paletten, Min/Max, Messpunkten und Vollbild · verlustfreie Aufnahme aller Rohdaten mit Markierungen · Auswertung mit Zeitverlauf, Messpunkten/-feldern, Objektverfolgung, CSV · Halo-Korrektur |
 | **Wärmespiel** | 5 Minispiele, 1 oder 2 Spieler, Bedienung über „Wärme-Knöpfe“ – Kamera aufstellen, fertig |
-| **Plattformen** | Linux x86_64, Raspberry Pi mit 64-Bit-System (arm64), Android 8+ |
+| **Plattformen** | Linux x86_64 (auch als Flatpak), Raspberry Pi mit 64-Bit-System (arm64), Windows 10/11, Android 8+ |
 
 ## Installieren
 
@@ -50,6 +50,33 @@ landen über die Download-Knöpfe in `Download/Isotherm`.
 > Optional: In Obtainium unter *Einstellungen* ein GitHub-Token eintragen, falls
 > viele Apps von GitHub geprüft werden (GitHub begrenzt anonyme Abfragen).
 
+### Linux als Flatpak (PC, Laptop)
+
+Aus den [Releases](https://github.com/tna76874/isotherm/releases)
+`isotherm-…-linux-x86_64.flatpak` laden und installieren:
+
+```sh
+flatpak install --user isotherm-*-linux-x86_64.flatpak
+flatpak run io.github.tna76874.isotherm          # Mess-App (auch im Startmenü)
+flatpak run io.github.tna76874.isotherm game     # Wärmespiel
+```
+
+Die App hat ihr eigenes Fenster. Messungen liegen unter
+`~/.var/app/io.github.tna76874.isotherm/data/isotherm`, Downloads in
+`~/Downloads/Isotherm`. Für den Kamerazugriff braucht es wie unten die
+udev-Regel (`packaging/linux/60-isotherm.rules`), falls die Kamera nicht schon
+für den angemeldeten Benutzer freigegeben ist.
+
+### Windows 10/11
+
+`isotherm-…-windows-x86_64.exe` aus den Releases laden und doppelklicken: Die
+Mess-App öffnet sich in ihrem eigenen Fenster (WebView2, bei Windows dabei). Die
+Kamera wird als normale USB-Kamera über Windows gelesen, ein extra Treiber ist
+nicht nötig. Messungen liegen unter `%LOCALAPPDATA%\Isotherm`, Downloads in
+`Downloads\Isotherm`. Wärmespiel: `isotherm-….exe game` in der
+Eingabeaufforderung. Die Datei ist nicht signiert; Windows SmartScreen fragt
+beim ersten Start nach („Weitere Informationen“ → „Trotzdem ausführen“).
+
 ### Linux (PC, Laptop, Raspberry Pi)
 
 Aus den [Releases](https://github.com/tna76874/isotherm/releases) das passende Paket laden:
@@ -80,9 +107,7 @@ Kein Zugriff auf die Kamera? Benutzer zur Gruppe `video` hinzufügen oder
 `./install.sh --system` (installiert `60-isotherm.rules`). Daten der Desktop-App:
 `~/.local/share/isotherm`.
 
-Windows und macOS: noch nicht. Die Kamera liefert Rohdaten in einem Format, das
-die Kameraschnittstellen dieser Systeme umrechnen würden; dafür bräuchte es
-einen eigenen USB-Treiberweg.
+macOS: noch nicht unterstützt.
 
 ## Mess-App
 
