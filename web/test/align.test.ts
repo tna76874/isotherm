@@ -84,3 +84,8 @@ test('finds an upside-down alignment', () => check(4, { k: 0.9, rot: Math.PI, cx
 test('finds a small offset and tilt', () => check(5, { k: 0.8, rot: 0.03, cx: 170, cy: 115 }, 320, 240))
 // Symmetric scenes can match turned by 90°: the phone's orientation settles it.
 test('uses a known quarter turn', () => check(8, { k: 0.75, rot: -Math.PI / 2, cx: 125, cy: 150 }, 240, 320, [3]))
+// The phone camera can deliver a cropped/zoomed picture (narrower than the
+// thermal camera): the thermal image then reaches beyond the camera image.
+// The mounting is known by then (the app sets it), so only the upright case is searched.
+test('finds a much narrower phone camera', () => check(3, { k: 1.75, rot: 0.01, cx: 160, cy: 118 }, 320, 240, [0]))
+test('finds a narrower phone camera, portrait', () => check(6, { k: 1.45, rot: -0.02, cx: 125, cy: 165 }, 240, 320, [0]))

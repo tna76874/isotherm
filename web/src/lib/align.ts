@@ -43,13 +43,17 @@ export interface Grad {
 const THERMAL_FOV = (56 * Math.PI) / 180
 const CAMERA_FOV = (70 * Math.PI) / 180
 
-/** Starting guess from the fields of view, both images centred. */
-export function defaultAlign(camW: number, camH: number, tw: number, th: number): Align {
+/**
+ * Starting guess from the fields of view, both images centred. [factor]: what
+ * this phone was found to need on top of that (some deliver a cropped or
+ * zoomed picture to the web view), see camera.svelte.ts.
+ */
+export function defaultAlign(camW: number, camH: number, tw: number, th: number, factor = 1): Align {
   const camF = Math.max(camW, camH) / 2 / Math.tan(CAMERA_FOV / 2)
   const thF = Math.max(tw, th) / 2 / Math.tan(THERMAL_FOV / 2)
   // Both images upright on screen: not turned. (The focal length in pixels does
   // not depend on the orientation, so the scale is the same either way.)
-  return { k: camF / thF, rot: 0, cx: camW / 2, cy: camH / 2 }
+  return { k: (camF / thF) * factor, rot: 0, cx: camW / 2, cy: camH / 2 }
 }
 
 /** Affine map from thermal view uv (0..1) to camera uv: cam = A·uv + b, A column-major. */
@@ -160,6 +164,9 @@ interface Samples {
   s: Float32Array
   /** Edge strength, mean-free. */
   m: Float32Array
+  /** Half width and height of the thermal image (full thermal pixels). */
+  hw: number
+  hh: number
 }
 
 function samples(t: Grad, step: number, blur: number): Samples {
@@ -182,6 +189,8 @@ function samples(t: Grad, step: number, blur: number): Samples {
     c: Float32Array.from(c),
     s: Float32Array.from(s),
     m: Float32Array.from(m, (v) => v - mean),
+    hw: t.w,
+    hh: t.h,
   }
 }
 
@@ -221,10 +230,15 @@ function score(sm: Samples, cam: Grad, a: Align, f: number): number {
     mT2 += sm.m[i] * sm.m[i]
     n++
   }
-  // The thermal field of view is narrower than the phone camera's, so the thermal
-  // image lies (almost) entirely inside the camera image. Partial overlaps would
-  // otherwise win by chance with fewer samples.
-  const cover = n / sm.c.length
+  // Share of the overlap that is possible at this scale: usually the thermal
+  // image lies inside the camera image, but a phone camera can also see less
+  // than the thermal camera (cropped or zoomed picture), then the camera image
+  // lies inside the thermal one. Partial overlaps beyond that would otherwise
+  // win by chance with fewer samples.
+  const ac = Math.abs(Math.cos(a.rot)), as = Math.abs(Math.sin(a.rot))
+  const fw = 2 * a.k * f * (ac * sm.hw + as * sm.hh), fh = 2 * a.k * f * (as * sm.hw + ac * sm.hh)
+  const possible = (Math.min(fw, w) * Math.min(fh, h)) / (fw * fh)
+  const cover = Math.min(1, n / sm.c.length / possible)
   if (cover < 0.85) return -1
   if (tt <= 1e-9 || cc <= 1e-9) return 0
   const dir = cross / Math.sqrt(tt * cc)
@@ -254,8 +268,8 @@ export interface Pyramid {
  * smoother there); the scale is roughly known from the fields of view, so a
  * mild penalty for leaving it breaks such ties.
  */
-function scalePenalty(k: number, k0: number) {
-  return 0.25 * Math.abs(Math.log(k / k0))
+function scalePenalty(k: number, k0: number, weight: number) {
+  return weight * Math.abs(Math.log(k / k0))
 }
 
 /**
@@ -267,7 +281,7 @@ function turnPenalty(rot: number) {
   return q === 0 ? 0 : q === 2 ? 0.04 : 0.02
 }
 
-const prior = (a: Align, k0: number) => scalePenalty(a.k, k0) + turnPenalty(a.rot)
+const prior = (a: Align, k0: number, weight: number) => scalePenalty(a.k, k0, weight) + turnPenalty(a.rot)
 
 /** The USB-C plug fixes the thermal camera to within a few degrees of a quarter turn. */
 const MAX_TILT = (3 * Math.PI) / 180
@@ -286,20 +300,26 @@ export function searchFull(
   camH: number,
   /** Quarter turns to try (0–3); when known from the phone's orientation, just one. */
   turns: number[] = [0, 1, 2, 3],
+  /** Scale factor learned on this phone (see defaultAlign); null: not known yet. */
+  learned: number | null = null,
 ): Found {
-  const base = defaultAlign(camW, camH, t.w * 2, t.h * 2)
+  const base = defaultAlign(camW, camH, t.w * 2, t.h * 2, learned ?? 1)
+  // Unknown phone: the picture a web view gets can be cropped or zoomed, so up
+  // to 2.6× of the guess from the fields of view; hardly wider than the guess,
+  // since phone main cameras see at most ~80°. Known: close to what was found.
+  const [kFrom, kStep, kCount] = learned ? [0.8, 1.06, 8] : [0.75, 1.1, 14]
+  const weight = learned ? 0.25 : 0.06
   const sCoarse = samples(t, 3, 2)
   const cands: Found[] = []
   for (const q of turns) {
     const rot = (q * Math.PI) / 2
-    for (let ks = 0; ks < 10; ks++) {
-      // Phone cameras have 65–80° (minus some crop): 0.76× … 1.40× of the guess.
-      const k = base.k * Math.pow(1.07, ks - 4)
+    for (let ks = 0; ks < kCount; ks++) {
+      const k = base.k * kFrom * Math.pow(kStep, ks)
       for (let iy = 0; iy <= 24; iy++) {
         for (let ix = 0; ix <= 24; ix++) {
           const a = { k, rot, cx: camW * (0.15 + (0.7 * ix) / 24), cy: camH * (0.15 + (0.7 * iy) / 24) }
           const sc = score(sCoarse, cam.coarse, a, cam.f)
-          if (sc > -1) insertTop(cands, { align: a, score: sc - prior(a, base.k) }, 16)
+          if (sc > -1) insertTop(cands, { align: a, score: sc - prior(a, base.k, weight) }, 16)
         }
       }
     }
@@ -307,7 +327,7 @@ export function searchFull(
   let best: Found = { align: base, score: 0 }
   for (const c of cands) {
     const r = refine(t, cam, c.align, camW, camH, 1)
-    if (r.score - prior(r.align, base.k) > best.score - prior(best.align, base.k)) best = r
+    if (r.score - prior(r.align, base.k, weight) > best.score - prior(best.align, base.k, weight)) best = r
   }
   return best
 }
@@ -377,8 +397,8 @@ export function refine(t: Grad, cam: Pyramid, start: Align, camW: number, camH: 
  * camera image against the thermal view), to find out how the thermal camera
  * is mounted and whether that is clear.
  */
-export function searchQuarters(t: Grad, cam: Pyramid, camW: number, camH: number): Found[] {
-  return [0, 1, 2, 3].map((q) => searchFull(t, cam, camW, camH, [q]))
+export function searchQuarters(t: Grad, cam: Pyramid, camW: number, camH: number, learned: number | null = null): Found[] {
+  return [0, 1, 2, 3].map((q) => searchFull(t, cam, camW, camH, [q], learned))
 }
 
 /** Camera edges at the blur levels the search uses. */

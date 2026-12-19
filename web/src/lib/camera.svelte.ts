@@ -39,6 +39,20 @@ const oldView = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
 const MOUNT_VERSION = 2
 const appDefault = inAndroidApp() && saved.mountVersion !== MOUNT_VERSION
 
+/**
+ * Before the scale was learned: take it from a saved good (or hand-made)
+ * alignment. The guess only depends on the long sides, so any orientation does.
+ */
+function scaleFromSaved(): number | null {
+  if (appDefault) return null
+  for (const st of Object.values((saved.aligns ?? {}) as Record<string, Stored>)) {
+    if (st.score < GOOD_SCORE || !st.gw) continue
+    const f = st.align.k / defaultAlign(st.gw, st.gh, 256, 192).k
+    if (Number.isFinite(f) && f > 0.3 && f < 5) return f
+  }
+  return null
+}
+
 export const camera = $state<{
   on: boolean
   status: 'off' | 'starting' | 'on' | 'error'
@@ -63,6 +77,12 @@ export const camera = $state<{
   mountSure: boolean
   /** Short result of the last search, for the user. */
   note: string
+  /**
+   * Scale on top of the guess from typical fields of view, learned from a good
+   * or hand-made alignment: it depends on the phone (some give the web view a
+   * cropped picture), not on the scene. null: not known yet.
+   */
+  kFactor: number | null
 }>({
   on: false,
   status: 'off',
@@ -77,6 +97,7 @@ export const camera = $state<{
   mount: appDefault ? 1 : (saved.mount ?? (oldView.rotate ? 2 : 0)),
   mountSure: appDefault ? true : (saved.mountSure ?? false),
   note: '',
+  kFactor: saved.kFactor ?? scaleFromSaved(),
 })
 
 /** Orientation of the thermal view: mirroring, mounting turn and the phone's screen turn. */
@@ -105,6 +126,7 @@ export function saveCameraSettings() {
       mount: camera.mount,
       mountSure: camera.mountSure,
       mountVersion: MOUNT_VERSION,
+      kFactor: camera.kFactor,
     }),
   )
 }
@@ -177,7 +199,7 @@ function current(key: string, vw: number, vh: number): Stored | null {
     const f = g[0] / st.gw
     return { ...st, gw: g[0], gh: g[1], align: { ...st.align, k: st.align.k * f, cx: st.align.cx * f, cy: st.align.cy * f } }
   }
-  return { align: defaultAlign(g[0], g[1], vw, vh), gw: g[0], gh: g[1], score: 0 }
+  return { align: defaultAlign(g[0], g[1], vw, vh, camera.kFactor ?? 1), gw: g[0], gh: g[1], score: 0 }
 }
 
 /** What the renderer needs to draw the camera image, or null when off. */
@@ -203,6 +225,12 @@ export function alignInfo(screenAngle: number) {
     cy: Math.round((a.cy / st.gh) * 1e4) / 1e4,
     score: Math.round(st.score * 100) / 100,
   }
+}
+
+/** Remembers the scale of a trusted alignment for the next searches. */
+function learnScale(a: Align, gw: number, gh: number, vw: number, vh: number) {
+  const f = a.k / defaultAlign(gw, gh, vw, vh).k
+  if (Number.isFinite(f) && f > 0.3 && f < 5) camera.kFactor = f
 }
 
 /** Grey camera image at GRAY_LONG pixels. */
@@ -282,6 +310,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
       o,
       start: st?.align,
       turns: upright && camera.mountSure ? [0] : undefined,
+      learned: camera.kFactor,
     })
     const prev = camera.aligns[key]
     let found = res.found
@@ -316,6 +345,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
       // Tracking: halfway, so single bad frames do not make it jump.
       const next = p ? { k: (p.k + a.k) / 2, rot: (p.rot + a.rot) / 2, cx: (p.cx + a.cx) / 2, cy: (p.cy + a.cy) / 2 } : a
       camera.aligns = { ...camera.aligns, [key]: { align: next, gw: img.gw, gh: img.gh, score: found.score } }
+      if (found.score >= GOOD_SCORE) learnScale(next, img.gw, img.gh, vw, vh)
     } else if (k !== 'track') {
       lastFailed = Date.now()
       camera.note = 'Keine sichere Übereinstimmung: Motiv mit klaren Umrissen anvisieren (Fenster, Türrahmen, Personen).'
@@ -342,6 +372,7 @@ export function nudge(frame: Frame, o: Orient, screenAngle: number, d: { x?: num
   }
   // A hand-made alignment counts as good, so tracking may refine it.
   camera.aligns = { ...camera.aligns, [key]: { ...st, align: next, score: Math.max(st.score, GOOD_SCORE) } }
+  if (d.k) learnScale(next, st.gw, st.gh, vw, vh)
   saveCameraSettings()
 }
 
