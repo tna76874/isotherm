@@ -560,7 +560,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "isotherm-android"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "isotherm-server",
  "jni",
@@ -571,14 +571,14 @@ dependencies = [
 
 [[package]]
 name = "isotherm-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "lz4_flex",
 ]
 
 [[package]]
 name = "isotherm-server"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "axum",
