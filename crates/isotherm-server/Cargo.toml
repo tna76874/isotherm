@@ -27,6 +27,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde_json = "1"
 rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
+getrandom = "0.3"
+if-addrs = "0.16"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 wry = { version = "0.58", optional = true, features = ["devtools"] }

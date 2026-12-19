@@ -5,6 +5,12 @@
 
 import type { Live } from './mirror.svelte'
 
+export interface Address {
+  ip: string
+  /** WLAN, VPN, … */
+  net: string
+}
+
 export const remote = $state<{
   /** host: this page runs on the measuring device; client: on another one. */
   role: 'none' | 'host' | 'client'
@@ -12,16 +18,28 @@ export const remote = $state<{
   available: boolean
   /** Host: port while it is on. */
   port: number | null
-  addresses: string[]
+  addresses: Address[]
+  /** Host: what other devices need to get in; null: nothing. */
+  code: string | null
+  /** Ask other devices for a code (default). */
+  protect: boolean
   viewers: number
   busy: boolean
   error: string
   /** Client: the phone's page answers. */
   linked: boolean
-}>({ role: 'none', available: false, port: null, addresses: [], viewers: 0, busy: false, error: '', linked: false })
+}>({ role: 'none', available: false, port: null, addresses: [], code: null, protect: localStorage.getItem('isotherm.remote.open') !== '1', viewers: 0, busy: false, error: '', linked: false })
 
 export const isClient = () => remote.role === 'client'
-export const urls = () => remote.addresses.map((a) => `http://${a}:${remote.port}`)
+export const urlOf = (a: Address) => `http://${a.ip}:${remote.port}`
+/** With the code: whoever opens it is in. */
+export const linkOf = (a: Address) => (remote.code ? `${urlOf(a)}/?code=${remote.code}` : urlOf(a))
+
+export async function setProtect(on: boolean) {
+  remote.protect = on
+  localStorage.setItem('isotherm.remote.open', on ? '0' : '1')
+  if (remote.port) await switchRemote(true)
+}
 
 /** Before the page is built: which side it is on. */
 export async function initRemote() {
@@ -33,7 +51,7 @@ export async function initRemote() {
   }
 }
 
-function take(j: { role: 'host' | 'client'; available?: boolean; port?: number | null; addresses?: string[] }) {
+function take(j: { role: 'host' | 'client'; available?: boolean; port?: number | null; addresses?: Address[]; code?: string | null }) {
   remote.role = j.role
   if (j.role === 'client') {
     connectClient()
@@ -42,6 +60,7 @@ function take(j: { role: 'host' | 'client'; available?: boolean; port?: number |
   remote.available = !!j.available
   remote.port = j.port ?? null
   remote.addresses = j.addresses ?? []
+  remote.code = j.code ?? null
   if (remote.port) connectHost()
   else disconnectHost()
 }
@@ -54,7 +73,7 @@ export async function switchRemote(on: boolean) {
   remote.busy = true
   remote.error = ''
   try {
-    const r = await fetch('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ on }) })
+    const r = await fetch('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ on, protect: remote.protect }) })
     const j = await r.json()
     if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`)
     take(j)
@@ -216,7 +235,12 @@ function connectClient() {
   ws.onclose = () => {
     clientSocket = null
     remote.linked = false
-    setTimeout(connectClient, 1500)
+    setTimeout(async () => {
+      // A new code is needed: the server's page asks for it.
+      const r = await fetch('/api/remote').catch(() => null)
+      if (r?.status === 401) location.reload()
+      else connectClient()
+    }, 1500)
   }
 }
 setInterval(() => {

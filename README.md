@@ -302,22 +302,30 @@ in die Zwischenablage, zum Weiterschicken.
 Wie bei phyphox: Das Handy misst, bedient wird es im Browser eines anderen
 Geräts. Praktisch, wenn das Handy auf einem Stativ steht.
 
-1. Beide Geräte ins **selbe WLAN** bringen (ohne WLAN: Hotspot am Handy
+1. Beide Geräte ins **selbe WLAN** oder VPN bringen (ohne WLAN: Hotspot am Handy
    einschalten, das andere Gerät damit verbinden).
-2. In der App **Fernsteuerung …** → **Fernsteuerung einschalten**.
-3. Die angezeigte Adresse, z. B. `http://192.168.1.23:8081`, am anderen Gerät im
-   Browser öffnen. Dort erscheinen Wärmebild und Kamerabild wie am Handy; **Messung
-   starten**, markieren, drehen, ausrichten und beenden gehen von dort.
+2. In der App **Fernsteuerung …** → **Fernsteuerung einschalten**. Es erscheinen
+   alle Adressen des Handys (WLAN, Hotspot, Kabel, VPN); nur die im Mobilfunknetz fehlt.
+3. **Adresse antippen** und den **QR-Code** mit dem anderen Gerät scannen: fertig.
+   Oder die Adresse, z. B. `http://192.168.1.23:8081`, dort im Browser eintippen und
+   den sechsstelligen Code eingeben, der unter den Adressen steht.
+
+Am anderen Gerät erscheinen Wärmebild und Kamerabild wie am Handy; **Messung
+starten**, markieren, drehen, ausrichten und beenden gehen von dort. Die grüne
+Leiste oben am Handy zeigt, dass die Fernsteuerung an ist; antippen zeigt Adressen und
+QR-Code wieder.
 
 Kamera, Ton und Sensoren kommen immer vom Handy, gespeichert wird auch dort.
 Deshalb die App am Handy **offen lassen**. Farben und Überblendung stellt jedes
 Gerät für sich ein. Auch gespeicherte Messungen lassen sich ansehen und
 herunterladen, aber nicht löschen.
 
-**Es gibt kein Passwort**, und die Übertragung ist unverschlüsselt: Solange die Fernsteuerung an
-ist, kann jeder im selben Netz mitsehen, steuern und gespeicherte Messungen samt Ton öffnen.
-In fremden Netzen besser den eigenen Hotspot benutzen. Sie ist nach jedem
-Neustart der App wieder aus; **Aus** in der grünen Leiste beendet sie sofort.
+**Zugang:** Ohne Code kommt niemand hinein; bei jedem Einschalten gibt es einen
+neuen, und der QR-Code enthält ihn. Wer ihn hat, kann steuern und gespeicherte
+Messungen samt Ton öffnen. **Nur mit Code verbinden** lässt sich abschalten, dann steht
+alles jedem im selben Netz offen. Die Übertragung ist unverschlüsselt (http): in
+fremden Netzen besser den eigenen Hotspot oder ein VPN benutzen. Nach jedem Neustart der App
+ist die Fernsteuerung wieder aus; **Aus** in der grünen Leiste beendet sie sofort.
 Geht die Seite nicht auf, trennt das WLAN die Geräte voneinander (oft bei
 Gast- und Firmennetzen): auch dann hilft der Hotspot.
 
@@ -744,7 +752,7 @@ for _, m in marks.iterrows():
 | POST | `/api/session/camera?seq=…` | JPEG: Kamerabild zum Wärmebild `seq` (mit `width`, `height`, `t` = Abbildung) |
 | POST | `/api/session/stop` | |
 | GET | `/api/sessions` | Liste |
-| GET/POST | `/api/remote` | Fernsteuerung: Zustand mit Port und Adressen / `{on}` (nur am Gerät selbst) |
+| GET/POST | `/api/remote` | Fernsteuerung: Zustand mit Port, Adressen und Code / `{on, protect}` (nur am Gerät selbst); andere Geräte melden sich mit `/?code=…` an |
 | GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes}` / löschen |
 | GET | `/api/sessions/{id}/timeline?max=1500` | Min/Mittel/Max über die Zeit |
 | GET | `/api/sessions/{id}/frames/{i}[?raw=1]` | Einzelbild als `ISO1`-Paket |

@@ -38,6 +38,17 @@ header {
 }
 .remotebar b { font-family: var(--mono); user-select: all; }
 .remotebar button { padding: 4px 14px; }
+.remotebar button.where {
+  flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; padding: 6px 0;
+  background: none; border: none; color: inherit; text-align: left; font-size: 14px;
+}
+dialog.sheet {
+  border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text);
+  width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; overflow-y: auto;
+}
+dialog.sheet::backdrop { background: rgb(0 0 0 / 0.6); }
+dialog.sheet > div { padding: 16px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+dialog.sheet header.plain { position: static; padding: 0; border: none; background: none; font-size: 18px; }
 .remotebar.lost { background: rgb(229 72 77 / 0.18); color: #ff8f93; }
 
 main { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }

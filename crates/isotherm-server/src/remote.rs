@@ -1,6 +1,8 @@
 //! Remote control: the view of this device (the host, usually the phone with
 //! the camera) is opened to other devices in the same network, as a second
-//! listener that is off until the user switches it on.
+//! listener that is off until the user switches it on. Unless the user wants
+//! it open to everyone, a device needs the code once: the QR code carries it,
+//! whoever types the address is asked for it.
 //!
 //! The page on the host does the measuring: it has the phone's camera,
 //! microphone and sensors. Pages on other devices (clients) show the same
@@ -9,13 +11,14 @@
 
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -27,20 +30,55 @@ const PORTS: std::ops::RangeInclusive<u16> = 8081..=8089;
 /// Closing code for a host page that another one has replaced.
 const REPLACED: u16 = 4000;
 
-/// Ends the connections of remote devices when sharing is switched off.
+/// Wrong codes per minute before nobody gets in by code for the rest of it.
+const MAX_WRONG: u32 = 20;
+const COOKIE: &str = "isotherm";
+
+/// What lets a device in.
 #[derive(Clone)]
-pub struct Cut(watch::Receiver<bool>);
+struct Key {
+    /// Short, to type in; in the QR code.
+    code: String,
+    /// What the browser keeps once the code was right.
+    token: String,
+}
+
+impl Key {
+    fn new() -> anyhow::Result<Self> {
+        let mut r = [0u8; 24];
+        getrandom::fill(&mut r).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
+        let n = u64::from_le_bytes(r[..8].try_into().unwrap()) % 1_000_000;
+        Ok(Self {
+            code: format!("{n:06}"),
+            token: r[8..].iter().map(|b| format!("{b:02x}")).collect(),
+        })
+    }
+}
+
+/// Ends the connections of remote devices when sharing is switched off, or
+/// when they now need a code.
+#[derive(Clone)]
+pub struct Cut {
+    off: watch::Receiver<bool>,
+    key: watch::Receiver<Option<Key>>,
+}
 
 impl Cut {
-    /// Completes when sharing ends.
     pub async fn wait(mut self) {
-        let _ = self.0.wait_for(|off| *off).await;
+        // Only a change from now on counts.
+        self.key.mark_unchanged();
+        tokio::select! {
+            _ = self.off.wait_for(|off| *off) => {}
+            _ = self.key.changed() => {}
+        }
     }
 }
 
 struct Running {
     port: u16,
     off: watch::Sender<bool>,
+    /// `None`: open to everyone in the network.
+    key: watch::Sender<Option<Key>>,
 }
 
 pub struct Remote {
@@ -87,8 +125,12 @@ impl Remote {
         )
     }
 
-    async fn start(&self) -> anyhow::Result<()> {
-        if self.running.lock().unwrap().is_some() {
+    async fn start(&self, protect: bool) -> anyhow::Result<()> {
+        let key = if protect { Some(Key::new()?) } else { None };
+        if let Some(r) = self.running.lock().unwrap().as_ref() {
+            if r.key.borrow().is_some() != protect {
+                r.key.send_replace(key);
+            }
             return Ok(());
         }
         let mut listener = None;
@@ -104,19 +146,27 @@ impl Remote {
         }
         let listener = listener.expect("bound or returned");
         let port = listener.local_addr()?.port();
-        let (off, rx) = watch::channel(false);
+        let (off, mut ended) = watch::channel(false);
+        let (key, key_rx) = watch::channel(key);
+        let cut = Cut { off: ended.clone(), key: key_rx.clone() };
         {
             let mut running = self.running.lock().unwrap();
             if running.is_some() {
                 return Ok(()); // switched on twice at once
             }
-            *running = Some(Running { port, off });
+            *running = Some(Running { port, off, key });
         }
-        let cut = Cut(rx);
-        let app = self.app.get().expect("attached").clone().layer(Extension(cut.clone()));
+        let gate = Arc::new(Gate { key: key_rx, wrong: Mutex::new((Instant::now(), 0)) });
+        let app = self.app.get().expect("attached").clone();
+        let app = app.layer(Extension(cut)).layer(middleware::from_fn_with_state(gate, enter));
         tracing::info!("remote control on port {port}");
         tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(cut.wait()).await {
+            if let Err(e) = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = ended.wait_for(|off| *off).await;
+                })
+                .await
+            {
                 tracing::error!("remote control: {e}");
             }
         });
@@ -131,11 +181,15 @@ impl Remote {
     }
 
     fn info(&self) -> serde_json::Value {
-        let port = self.running.lock().unwrap().as_ref().map(|r| r.port);
+        let (port, code) = match self.running.lock().unwrap().as_ref() {
+            Some(r) => (Some(r.port), r.key.borrow().as_ref().map(|k| k.code.clone())),
+            None => (None, None),
+        };
         json!({
             "role": "host",
             "available": self.available,
             "port": port,
+            "code": code,
             "addresses": if port.is_some() { addresses() } else { vec![] },
         })
     }
@@ -148,6 +202,8 @@ async fn info(State(r): State<Arc<Remote>>) -> Json<serde_json::Value> {
 #[derive(Deserialize)]
 struct Switch {
     on: bool,
+    /// Ask for a code (default).
+    protect: Option<bool>,
 }
 
 async fn switch(State(r): State<Arc<Remote>>, Json(req): Json<Switch>) -> Response {
@@ -155,7 +211,7 @@ async fn switch(State(r): State<Arc<Remote>>, Json(req): Json<Switch>) -> Respon
         r.stop();
     } else if !r.available {
         return error(StatusCode::CONFLICT, "Dieser Server ist schon im Netzwerk erreichbar");
-    } else if let Err(e) = r.start().await {
+    } else if let Err(e) = r.start(req.protect.unwrap_or(true)).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
     Json(r.info()).into_response()
@@ -175,7 +231,7 @@ fn same_origin(h: &HeaderMap) -> bool {
     }
 }
 
-/// Whoever is in the network may watch and control, but: no foreign web site
+/// Whoever is let in may watch and control, but: no foreign web site
 /// through the browser of someone in it (it would come with its own origin or
 /// host name), and nothing is deleted from a distance.
 async fn guard(req: Request, next: Next) -> Response {
@@ -193,6 +249,69 @@ async fn guard(req: Request, next: Next) -> Response {
         return error(StatusCode::FORBIDDEN, "Löschen geht nur am Gerät selbst, nicht über die Fernsteuerung");
     }
     next.run(req).await
+}
+
+/// Who may come in: everybody, or those with the code.
+struct Gate {
+    key: watch::Receiver<Option<Key>>,
+    /// Wrong codes since then, so the code cannot be found by trying.
+    wrong: Mutex<(Instant, u32)>,
+}
+
+impl Gate {
+    /// Checks a code; `None`: too many wrong ones, wait.
+    fn check(&self, key: &Key, code: &str) -> Option<bool> {
+        let mut w = self.wrong.lock().unwrap();
+        if w.0.elapsed() > Duration::from_secs(60) {
+            *w = (Instant::now(), 0);
+        }
+        if w.1 >= MAX_WRONG {
+            return None;
+        }
+        let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+        let right = digits == key.code;
+        if !right {
+            w.1 += 1;
+        }
+        Some(right)
+    }
+}
+
+async fn enter(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Response {
+    let Some(key) = gate.key.borrow().clone() else {
+        return next.run(req).await;
+    };
+    let path = req.uri().path();
+    let code = req.uri().query().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("code=")));
+    // From the QR code or typed in: the browser gets its cookie and the plain
+    // address, also when it has an older cookie.
+    let mut problem = "";
+    if let Some(code) = code.filter(|_| path == "/") {
+        match gate.check(&key, code) {
+            Some(true) => {
+                let cookie = format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax", key.token);
+                return ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response();
+            }
+            Some(false) => problem = "Der Code stimmt nicht.",
+            None => problem = "Zu viele falsche Codes. Bitte eine Minute warten.",
+        }
+    }
+    let known = req
+        .headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .any(|(n, v)| n == COOKIE && v == key.token);
+    if known && problem.is_empty() {
+        return next.run(req).await;
+    }
+    if path.starts_with("/api/") || path == "/ws" {
+        return error(StatusCode::UNAUTHORIZED, "Zugangscode fehlt");
+    }
+    let page = include_str!("remote.html").replace("{problem}", problem);
+    (StatusCode::UNAUTHORIZED, [(header::CACHE_CONTROL, "no-store")], Html(page)).into_response()
 }
 
 async fn host_ws(ws: WebSocketUpgrade, headers: HeaderMap, State(r): State<Arc<Remote>>) -> Response {
@@ -293,49 +412,43 @@ async fn client(mut socket: WebSocket, r: Arc<Remote>, cut: Cut) {
     }
 }
 
-/// Addresses of this device in its networks (WLAN, own hotspot, cable), not
-/// those of the mobile network or of virtual networks.
-#[cfg(unix)]
-fn addresses() -> Vec<String> {
-    const SKIP: [&str; 12] = [
-        "lo", "rmnet", "ccmni", "pdp", "v4-", "clat", "dummy", "docker", "podman", "veth", "virbr", "br-",
-    ];
-    let mut found: Vec<(bool, String)> = vec![];
-    unsafe {
-        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut list) != 0 {
-            return vec![];
-        }
-        let mut p = list;
-        while let Some(i) = p.as_ref() {
-            p = i.ifa_next;
-            if i.ifa_addr.is_null() || (*i.ifa_addr).sa_family as i32 != libc::AF_INET {
-                continue;
-            }
-            let name = std::ffi::CStr::from_ptr(i.ifa_name).to_string_lossy();
-            let a = &*(i.ifa_addr as *const libc::sockaddr_in);
-            let ip = Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr));
-            let up = i.ifa_flags as i64 & libc::IFF_UP as i64 != 0;
-            if up && !ip.is_loopback() && !ip.is_link_local() && !SKIP.iter().any(|s| name.starts_with(s)) {
-                // WLAN and hotspot first.
-                let wlan = ["wl", "ap", "swlan"].iter().any(|s| name.starts_with(s));
-                found.push((!wlan, ip.to_string()));
-            }
-        }
-        libc::freeifaddrs(list);
-    }
-    found.sort_by_key(|f| f.0);
-    found.into_iter().map(|f| f.1).collect()
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct Address {
+    ip: Ipv4Addr,
+    /// The network it belongs to, for the user.
+    net: String,
 }
 
-/// The address used towards the network (nothing is sent for this).
-#[cfg(not(unix))]
-fn addresses() -> Vec<String> {
-    let ip = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| {
-        s.connect("192.0.2.1:9")?;
-        s.local_addr()
-    });
-    ip.ok().map(|a| a.ip().to_string()).filter(|a| a != "0.0.0.0").into_iter().collect()
+/// What kind of network an interface is, and where to list it; `None`: not
+/// reachable from other devices (this device itself, the mobile network).
+fn network(name: &str) -> Option<(u8, String)> {
+    let is = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p));
+    let (order, label) = match name {
+        _ if is(&["lo", "rmnet", "ccmni", "pdp", "v4-", "clat", "dummy"]) => return None,
+        _ if is(&["wl", "swlan", "softap", "ap"]) => (0, "WLAN"),
+        _ if is(&["eth", "en"]) => (1, "Kabel"),
+        _ if is(&["rndis", "usb", "ncm"]) => (2, "USB"),
+        _ if is(&["bt-pan", "bnep"]) => (3, "Bluetooth"),
+        _ if is(&["tun", "tap", "wg", "ppp", "ipsec", "tailscale", "zt", "utun"]) => (4, "VPN"),
+        _ => (5, name),
+    };
+    Some((order, label.to_string()))
+}
+
+/// All addresses other devices may reach this one at: WLAN, hotspot, cable, VPN, …
+fn addresses() -> Vec<Address> {
+    let mut found: Vec<(u8, Address)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| {
+            let std::net::IpAddr::V4(ip) = i.ip() else { return None };
+            let (order, net) = network(&i.name)?;
+            Some((order, Address { ip, net }))
+        })
+        .collect();
+    found.sort_by_key(|f| f.0);
+    found.into_iter().map(|f| f.1).collect()
 }
 
 #[cfg(test)]
@@ -372,5 +485,50 @@ mod tests {
         // Switching it on or off, and being the host, is for the device itself.
         assert_eq!(ask(&remote, req("POST", "/api/remote", me, None)).await, 405);
         assert_eq!(ask(&remote, req("GET", "/api/remote/host", me, None)).await, 404);
+    }
+
+    #[tokio::test]
+    async fn code_lets_in() {
+        let key = Key::new().unwrap();
+        assert!(key.code.len() == 6 && key.token.len() == 32);
+        let (tx, rx) = watch::channel(Some(key.clone()));
+        let gate = Arc::new(Gate { key: rx, wrong: Mutex::new((Instant::now(), 0)) });
+        let app = Router::new()
+            .route("/", get(|| async { "page" }))
+            .route("/api/x", get(|| async { "x" }))
+            .layer(middleware::from_fn_with_state(gate, enter));
+        let ask = |path: String, cookie: Option<String>| {
+            let mut q = req("GET", &path, "192.168.1.5:8081", None);
+            if let Some(c) = cookie {
+                q.headers_mut().insert("cookie", c.parse().unwrap());
+            }
+            let app = app.clone();
+            async move { app.oneshot(q).await.unwrap() }
+        };
+        let wrong = if key.code == "000000" { "/?code=000001" } else { "/?code=000000" };
+        assert_eq!(ask("/".into(), None).await.status(), 401);
+        assert_eq!(ask("/api/x".into(), Some("isotherm=".into())).await.status(), 401);
+        assert_eq!(ask(wrong.into(), None).await.status(), 401);
+        let r = ask(format!("/?code={}", key.code), None).await;
+        assert_eq!(r.status(), 303);
+        let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+        assert_eq!(ask("/api/x".into(), Some(format!("a=b; {cookie}"))).await.status(), 200);
+        // Trying codes: soon even the right one does not help; who is in stays in.
+        for _ in 0..MAX_WRONG {
+            ask(wrong.into(), None).await;
+        }
+        assert_eq!(ask(format!("/?code={}", key.code), None).await.status(), 401);
+        assert_eq!(ask("/api/x".into(), Some(cookie)).await.status(), 200);
+        tx.send_replace(None);
+        assert_eq!(ask("/".into(), None).await.status(), 200);
+    }
+
+    #[test]
+    fn networks() {
+        let label = |n| network(n).map(|x| x.1);
+        assert_eq!(label("wlan0").as_deref(), Some("WLAN"));
+        assert_eq!(label("tun0").as_deref(), Some("VPN"));
+        assert_eq!(label("docker0").as_deref(), Some("docker0"));
+        assert_eq!(label("rmnet_data0"), None);
     }
 }
