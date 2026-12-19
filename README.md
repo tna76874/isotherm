@@ -9,7 +9,7 @@ Erwachsene vor der Kamera, bedient nur mit der warmen Hand.
 |---|---|
 | **Mess-App** | Live-Bild mit Paletten, Min/Max, Messpunkten und Vollbild · verlustfreie Aufnahme aller Rohdaten mit Markierungen · Auswertung mit Zeitverlauf, Messpunkten/-feldern, Objektverfolgung, CSV · Halo-Korrektur |
 | **Wärmespiel** | 5 Minispiele, 1 oder 2 Spieler, Bedienung über „Wärme-Knöpfe“ – Kamera aufstellen, fertig |
-| **Plattformen** | Linux x86_64, Raspberry Pi (arm64, armv7), Android 8+ |
+| **Plattformen** | Linux x86_64, Raspberry Pi mit 64-Bit-System (arm64), Android 8+ |
 
 ## Installieren
 
@@ -58,7 +58,6 @@ Aus den [Releases](https://github.com/tna76874/isotherm/releases) das passende P
 |---|---|
 | PC/Laptop (Intel/AMD) | `isotherm-…-linux-x86_64.tar.gz` |
 | Raspberry Pi 4/5, 64-bit-System | `isotherm-…-linux-arm64.tar.gz` |
-| Raspberry Pi, 32-bit-System | `isotherm-…-linux-armv7.tar.gz` |
 
 ```sh
 tar xzf isotherm-*-linux-*.tar.gz && cd isotherm-*/
@@ -233,7 +232,7 @@ make retag                 # letzten Tag auf den aktuellen Commit verschieben, n
 ```
 
 Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für
-drei Architekturen und die signierte APK und hängt alles an ein GitHub-Release
+zwei Architekturen (x86_64, arm64) und die signierte APK und hängt alles an ein GitHub-Release
 an – dort holt Obtainium die App. Alternativ von Hand unter *Actions → Release
 → Run workflow* mit einer Versionsnummer.
 

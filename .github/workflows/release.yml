@@ -1,6 +1,6 @@
 # Builds everything for a release when a tag v* is pushed (or by hand):
-#   - Linux: single-file programs for x86_64, arm64 (Raspberry Pi 4/5, 64 bit)
-#     and armv7 (Raspberry Pi, 32 bit), with app and game built in
+#   - Linux: single-file programs for x86_64 and arm64 (Raspberry Pi with a
+#     64-bit system), with app and game built in
 #   - Android: signed APK, installable and updatable with Obtainium
 # and attaches them to a GitHub release.
 
@@ -52,8 +52,6 @@ jobs:
             name: x86_64
           - target: aarch64-unknown-linux-musl
             name: arm64
-          - target: armv7-unknown-linux-musleabihf
-            name: armv7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
