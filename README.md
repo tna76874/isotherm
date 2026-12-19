@@ -297,6 +297,34 @@ das Spiel. Oberfläche mit Hot-Reload: Server starten, dann
 Einen Rohmitschnitt der Kamera zum Testen erzeugen: `make clip`, abspielen mit
 `make replay CLIP=clip.yuyv`.
 
+### Bauen mit Docker oder Podman (feste Umgebung)
+
+Auf dem Rechner braucht es dafür nur Docker oder Podman, kein Rust, Node oder
+Android-SDK. `./dmake` nimmt dieselben Ziele wie `make`, führt sie aber in einem
+Container mit festgelegten Versionen aus (`docker/build.Dockerfile`):
+
+```sh
+./dmake test        # alle Tests
+./dmake static      # Linux-Paket x86_64        → dist/
+./dmake pi          # Paket für Raspberry Pi    → dist/
+./dmake android     # APK                       → android/app/build/outputs/apk/release/
+./dmake viewer      # Web-Viewer bauen und auf http://localhost:8090 zeigen
+./dmake shell       # Shell im Container
+```
+
+Beim ersten Aufruf wird das Image gebaut (mehrere GB, dauert einige Minuten),
+danach nur wieder, wenn sich das Dockerfile ändert. Die erzeugten Dateien
+gehören dir. Rust baut nach `target/docker/`, getrennt von Builds ohne
+Container; die Download-Caches liegen in `~/.cache/isotherm-docker`. Sind beide
+installiert, wird Docker genommen; `CONTAINER_ENGINE=podman ./dmake …` wählt
+Podman. Für eine signierte APK `ISOTHERM_KEYSTORE` usw. wie bei `make android`
+setzen.
+
+Nicht im Container: Programme mit Kamera oder Fenster starten (`make run`,
+`make app`), `make install`, das Flatpak und die Windows-`.exe`. Die letzten
+beiden baut GitHub; `./dmake windows-check` prüft, ob der Windows-Code
+kompiliert.
+
 ## Releases und GitHub einrichten
 
 Ein Release entsteht durch einen Versions-Tag:

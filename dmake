@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Runs `make` in the defined build environment (docker/build.Dockerfile):
+#
+#   ./dmake static        statt  make static
+#   ./dmake android       APK, ohne Android-SDK auf dem Rechner
+#   ./dmake test
+#   ./dmake shell         Shell im Container (zum Nachsehen)
+#   ./dmake rebuild       Build-Umgebung neu bauen (z. B. nach Netzproblemen)
+#
+# Works with Docker or Podman (CONTAINER_ENGINE=podman to choose). The image
+# is built once and again only when the Dockerfile changes; caches for cargo,
+# npm and Gradle stay on the host in ~/.cache/isotherm-docker. Rust builds go
+# to target/docker/, so they do not mix with builds made directly on the host.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+dockerfile="$here/docker/build.Dockerfile"
+
+if [ -n "${CONTAINER_ENGINE:-}" ]; then engine="$CONTAINER_ENGINE"
+elif command -v docker >/dev/null 2>&1; then engine=docker
+elif command -v podman >/dev/null 2>&1; then engine=podman
+else
+  echo "Weder docker noch podman gefunden. Installieren, z. B.: sudo apt install podman (oder docker.io)" >&2
+  exit 1
+fi
+
+tag="isotherm-build:$(sha256sum "$dockerfile" | cut -c1-12)"
+if [ "${1:-}" = rebuild ]; then
+  "$engine" build --no-cache -t "$tag" -f "$dockerfile" "$here/docker"
+  exit
+fi
+if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
+  echo "→ Baue die Build-Umgebung $tag (einmalig, einige Minuten, lädt ca. 2 GB) …" >&2
+  "$engine" build -t "$tag" -f "$dockerfile" "$here/docker"
+fi
+
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/isotherm-docker"
+mkdir -p "$cache"/{cargo,npm,gradle,home}
+
+# SELinux (Fedora & Co.): mounts need a label.
+z=""
+if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then z=":z"; fi
+
+args=(run --rm --init
+  -v "$here:$here$z" -w "$here"
+  -v "$cache:/cache$z"
+  -e "VERSION=$(git -C "$here" describe --tags --always 2>/dev/null || echo dev)"
+  -e VIEWER_BIND=0.0.0.0)
+
+# `./dmake viewer` serves on port 8090: reachable from the host.
+[[ " $* " == *" viewer "* ]] && args+=(-p 127.0.0.1:8090:8090)
+
+# Files created in the container belong to the calling user.
+if [ "$engine" = podman ]; then args+=(--userns=keep-id)
+else args+=(--user "$(id -u):$(id -g)"); fi
+
+if [ -t 0 ] && [ -t 1 ]; then args+=(-it); fi
+
+# Release signing for `./dmake android` (see `make keystore`).
+if [ -n "${ISOTHERM_KEYSTORE:-}" ]; then
+  ro=":ro"; [ -n "$z" ] && ro=":ro,z"
+  args+=(-v "$ISOTHERM_KEYSTORE:/keystore/release.jks$ro" -e ISOTHERM_KEYSTORE=/keystore/release.jks)
+  for v in ISOTHERM_KEYSTORE_PASSWORD ISOTHERM_KEY_ALIAS ISOTHERM_KEY_PASSWORD; do
+    if [ -n "${!v:-}" ]; then args+=(-e "$v"); fi
+  done
+fi
+
+if [ "${1:-}" = shell ]; then
+  exec "$engine" "${args[@]}" "$tag" bash
+fi
+exec "$engine" "${args[@]}" "$tag" make "$@"

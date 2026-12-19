@@ -16,9 +16,11 @@ DEVICE  ?=
 CLIP    ?= clip.yuyv
 SECONDS ?= 3
 
-BIN        := target/release/isotherm
-STATIC_BIN := target/x86_64-unknown-linux-musl/release/isotherm
-PI_BIN     := target/aarch64-unknown-linux-gnu/release/isotherm
+# In ./dmake (Docker) liegen die Rust-Builds in target/docker.
+TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
+BIN        := $(TARGET_DIR)/release/isotherm
+STATIC_BIN := $(TARGET_DIR)/x86_64-unknown-linux-musl/release/isotherm
+PI_BIN     := $(TARGET_DIR)/aarch64-unknown-linux-gnu/release/isotherm
 WEB_STAMP  := web/dist/index.html
 GAME_STAMP := web/dist-game/index.html
 FEATURES   := --features isotherm-server/embed
@@ -55,6 +57,7 @@ help: ## Diese Übersicht
 	@printf "              make app      als Fenster    ·   make game   Wärmespiel im Vollbild\n\n"
 	@awk 'BEGIN{FS=":.*## "} /^[a-z][a-z-]*:.*## /{printf "  $(G)make %-10s$(N) %s\n",$$1,$$2}' $(MAKEFILE_LIST)
 	@printf "\n$(B)Optionen:$(N) PORT=$(PORT)  DEVICE=/dev/videoN  DATA=$(DATA)  CLIP=$(CLIP)  SESSION=<id>\n"
+	@printf "$(B)Ohne Werkzeuge auf dem Rechner:$(N) ./dmake <ziel> baut im Container (Docker/Podman), z. B. ./dmake android\n"
 	@printf "Beispiele: make run DEVICE=/dev/video2   make export SESSION=2026-12-18_153012_test\n"
 
 # ---- Abhängigkeiten --------------------------------------------------------
@@ -180,7 +183,7 @@ export: $(BIN) ## Messung nach NumPy/CSV exportieren (SESSION=id, CELSIUS=1)
 	$(BIN) export --data $(DATA) $(if $(CELSIUS),--celsius) "$(SESSION)"
 
 # ---- Web-Viewer (GitHub Pages) ----------------------------------------------
-WASM := target/wasm32-unknown-unknown/wasm/isotherm_wasm.wasm
+WASM := $(TARGET_DIR)/wasm32-unknown-unknown/wasm/isotherm_wasm.wasm
 
 .PHONY: viewer-build
 viewer-build: check-tools web/node_modules/.package-lock.json ## Web-Viewer bauen (web/dist-viewer, wie auf GitHub Pages)
@@ -191,10 +194,11 @@ viewer-build: check-tools web/node_modules/.package-lock.json ## Web-Viewer baue
 	cd web && npm run build:viewer
 	@printf "$(G)✓ Web-Viewer in web/dist-viewer/$(N)\n"
 
+VIEWER_BIND ?= 127.0.0.1
 .PHONY: viewer
 viewer: viewer-build ## Web-Viewer bauen und unter http://localhost:8090 zeigen
 	@printf "$(G)→ http://localhost:8090$(N) (Strg+C beendet)\n"
-	cd web/dist-viewer && python3 -m http.server 8090 --bind 127.0.0.1
+	cd web/dist-viewer && python3 -m http.server 8090 --bind $(VIEWER_BIND)
 
 # ---- Qualität --------------------------------------------------------------
 .PHONY: test
@@ -249,7 +253,7 @@ CHROME ?= $(firstword $(wildcard $(HOME)/.cache/ms-playwright/chromium_headless_
 .PHONY: e2e
 e2e: build ## Kamera-Überlagerung Ende-zu-Ende prüfen (Handy hochkant, simulierte Kameras; braucht Chromium)
 	@test -n "$(CHROME)" || { echo "Chromium nicht gefunden: CHROME=/pfad/zu/chrome angeben"; exit 1; }
-	node web/test/e2e/overlay.e2e.ts target/release/isotherm "$(CHROME)" target/e2e
+	node web/test/e2e/overlay.e2e.ts $(BIN) "$(CHROME)" target/e2e
 
 .PHONY: flatpak
 flatpak: $(WEB_STAMP) $(GAME_STAMP) ## Flatpak bauen und für diesen Benutzer installieren (braucht flatpak-builder)
