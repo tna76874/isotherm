@@ -92,6 +92,13 @@ pub fn run(url: &str, ui: Ui, data: &Path) -> anyhow::Result<()> {
         .with_initialization_script(PAGE_LOG)
         // Right click → "Inspect Element": the page's console, for finding faults.
         .with_devtools(true)
+        // Links that leave the app (logging in to the Nextcloud).
+        .with_new_window_req_handler(|url, _| {
+            if url.starts_with("https://") {
+                crate::launch::open_external(&url);
+            }
+            wry::NewWindowResponse::Deny
+        })
         .with_ipc_handler(|req| tracing::warn!("Seite: {}", req.body()))
         .with_download_started_handler(|url, path| {
             let dir = download_dir();

@@ -7,7 +7,7 @@
 // captured empty-scene background (per cell), or, without one, the median of
 // the scene. The image is mirrored so players see themselves like in a mirror.
 
-import { toC, type Frame } from '../lib/protocol'
+import { toC, type Frame } from '../lib/protocol.ts'
 
 export const CELL = 4
 
@@ -51,23 +51,29 @@ export interface VisionSettings {
   /** Kelvin above background that counts as body. */
   delta: number
   mirror: boolean
-  rotate: boolean
+  turn: Turn
 }
 
-/** Mirrors/rotates a frame for display; returns a new frame. */
-export function orient(f: Frame, mirror: boolean, rotate: boolean): Frame {
-  if (!mirror && !rotate) return f
-  const { width: w, height: h, raw } = f
-  const out = new Uint16Array(raw.length)
-  const mx = mirror !== rotate
-  for (let y = 0; y < h; y++) {
-    const sy = rotate ? h - 1 - y : y
-    const row = sy * w
-    const o = y * w
-    if (mx) for (let x = 0; x < w; x++) out[o + x] = raw[row + w - 1 - x]
-    else out.set(raw.subarray(row, row + w), o)
-  }
-  return { ...f, raw: out }
+/** Quarter turns clockwise, for a camera mounted on its side or upside down. */
+export type Turn = 0 | 1 | 2 | 3
+
+/** Turns a picture of any kind (w × h, row by row) clockwise, then mirrors it. */
+export function orient<T extends Uint16Array | Float32Array>(src: T, w: number, h: number, mirror: boolean, turn: Turn): T {
+  if (!mirror && !turn) return src
+  const out = new (src.constructor as new (n: number) => T)(src.length)
+  const [ow, oh] = turn % 2 ? [h, w] : [w, h]
+  for (let y = 0; y < oh; y++)
+    for (let x = 0; x < ow; x++) {
+      const tx = mirror ? ow - 1 - x : x
+      const [sx, sy] = turn === 0 ? [tx, y] : turn === 1 ? [y, h - 1 - tx] : turn === 2 ? [w - 1 - tx, h - 1 - y] : [w - 1 - y, tx]
+      out[y * ow + x] = src[sy * w + sx]
+    }
+  return out
+}
+
+export function orientFrame(f: Frame, mirror: boolean, turn: Turn): Frame {
+  const [width, height] = turn % 2 ? [f.height, f.width] : [f.width, f.height]
+  return { ...f, width, height, raw: orient(f.raw, f.width, f.height, mirror, turn) }
 }
 
 export class Analyzer {
@@ -75,6 +81,8 @@ export class Analyzer {
   gh = 0
   private bg: Float32Array | null = null
   private prevMask: Uint8Array | null = null
+  private mirror = false
+  private turn: Turn = 0
   private bgFrames: Float32Array[] = []
   private bgTarget = 0
   private onBgDone: (() => void) | null = null
@@ -97,6 +105,23 @@ export class Analyzer {
     this.bg = null
   }
 
+  /** The learned empty scene turns along with the image: no need to learn it again. */
+  private follow(mirror: boolean, turn: Turn) {
+    if (mirror === this.mirror && turn === this.turn) return
+    if (this.bg) {
+      // Back to how the camera sees it, then the new way. (Turned and mirrored
+      // twice is as before; only turned has to be turned on to the full circle.)
+      const back = this.mirror ? this.turn : (((4 - this.turn) % 4) as Turn)
+      const plain = orient(this.bg, this.gw, this.gh, this.mirror, back)
+      const [w, h] = this.turn % 2 ? [this.gh, this.gw] : [this.gw, this.gh]
+      this.bg = orient(plain, w, h, mirror, turn)
+    }
+    this.mirror = mirror
+    this.turn = turn
+    this.prevMask = null
+    this.bgFrames = []
+  }
+
   private grid(f: Frame): Float32Array {
     this.gw = Math.floor(f.width / CELL)
     this.gh = Math.floor(f.height / CELL)
@@ -114,7 +139,8 @@ export class Analyzer {
   }
 
   analyze(f: Frame, zones: Zone[], s: VisionSettings, learn: boolean): Vision {
-    const frame = orient(f, s.mirror, s.rotate)
+    this.follow(s.mirror, s.turn)
+    const frame = orientFrame(f, s.mirror, s.turn)
     const temp = this.grid(frame)
     const n = temp.length
 

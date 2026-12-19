@@ -222,7 +222,7 @@ fn error(code: StatusCode, text: &str) -> Response {
 }
 
 /// The request comes from our own page, not from some other web site.
-fn same_origin(h: &HeaderMap) -> bool {
+pub(crate) fn same_origin(h: &HeaderMap) -> bool {
     let get = |name| h.get(name).and_then(|v: &header::HeaderValue| v.to_str().ok());
     match (get(header::ORIGIN), get(header::HOST)) {
         (None, _) => true, // not a browser

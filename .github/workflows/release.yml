@@ -112,11 +112,13 @@ jobs:
         run: cargo build --release --locked -p isotherm-server --features embed,window
       - name: Package
         shell: bash
-        run: cp target/release/isotherm.exe "isotherm-${VERSION}-windows-x86_64.exe"
+        run: |
+          cp target/release/isotherm.exe "isotherm-${VERSION}-windows-x86_64.exe"
+          cp target/release/waermespiel.exe "waermespiel-${VERSION}-windows-x86_64.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: isotherm-*.exe
+          path: "*-windows-x86_64.exe"
 
   flatpak:
     needs: web

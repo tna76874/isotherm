@@ -59,6 +59,7 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
     mut env: JNIEnv,
     _class: JClass,
     data_dir: JString,
+    private_dir: JString,
     port: jint,
 ) -> jint {
     let _ = tracing_subscriber::fmt()
@@ -74,6 +75,7 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
     let Some(data) = string(&mut env, &data_dir) else {
         return -1;
     };
+    let private = string(&mut env, &private_dir).map(PathBuf::from);
     let addr = SocketAddr::from(([127, 0, 0, 1], port as u16));
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -109,6 +111,7 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
                 web: None,
                 ui: Ui::App,
                 data: PathBuf::from(data),
+                private,
             };
             if let Err(e) = rt.block_on(serve(opts, listener, async {
                 let _ = rx.await;
@@ -151,4 +154,14 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_detachUsb(
     _class: JClass,
 ) {
     usb_detach();
+}
+
+/// The network changed: does it cost data volume (mobile data)?
+#[no_mangle]
+pub extern "system" fn Java_io_github_tna76874_isotherm_Native_setMetered(
+    _env: JNIEnv,
+    _class: JClass,
+    metered: jboolean,
+) {
+    isotherm_server::nextcloud::set_metered(metered != JNI_FALSE);
 }

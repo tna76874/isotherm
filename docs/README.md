@@ -26,6 +26,18 @@ synthetische Stimme, nachgestellte Sensorwerte), nicht aus einer echten Messung.
 |---|---|
 | <img src="bilder/handy-fernsteuerung.png" width="260" alt="Adresse für das andere Gerät"> | <img src="bilder/pc-fernsteuerung.png" width="560" alt="Messung vom PC aus steuern"> |
 
+## Nextcloud
+
+| Verbinden | Ordner wählen |
+|---|---|
+| <img src="bilder/handy-nextcloud.png" width="300" alt="QR-Code scannen oder im Browser anmelden"> | <img src="bilder/handy-nextcloud-ordner.png" width="300" alt="Ordner in der Nextcloud wählen oder anlegen"> |
+| QR-Code scannen oder im Browser anmelden. | Einen vorhandenen öffnen oder einen neuen anlegen. |
+
+| Läuft von selbst | Messungen hier und in der Cloud |
+|---|---|
+| <img src="bilder/handy-nextcloud-fertig.png" width="300" alt="Alles abgeglichen, nur im WLAN"> | <img src="bilder/handy-messungen.png" width="300" alt="Liste mit Messungen auf dem Gerät und nur in der Cloud"> |
+| Abgleich in beide Richtungen, nur im WLAN. | ☁ ✓: auf dem Gerät und in der Cloud. „Auf dieses Gerät laden“: nur noch in der Cloud. |
+
 ## Live am PC, alle Optionen
 
 ![Live-Ansicht mit allen Optionen](bilder/pc-live.png)
@@ -46,6 +58,10 @@ synthetische Stimme, nachgestellte Sensorwerte), nicht aus einer echten Messung.
 
 ![Transkript und erkannte Texte](bilder/pc-dokumentation.png)
 
+**Rohdaten laden:** als eine Datei oder in Teilen beliebiger Größe.
+
+![Rohdaten in Teilen laden](bilder/pc-export.png)
+
 ## Bericht
 
 `Bericht.html` aus dem Paket „Dokumentation (.zip)“:
@@ -54,4 +70,14 @@ synthetische Stimme, nachgestellte Sensorwerte), nicht aus einer echten Messung.
 
 ## Wärmespiel
 
-![Wärmespiel](bilder/waermespiel.png)
+Die bunten Knöpfe drückt man mit der Hand in der Luft.
+
+![Auswahl der Spiele](bilder/waermespiel.png)
+
+**Zu zweit:** jeder spielt in seiner Hälfte.
+
+![Schneeflocken zu zweit](bilder/waermespiel-duell.png)
+
+**Kamera hochkant montiert:** „↻ 90°“ dreht das Bild, das Spielfeld wird hochkant.
+
+![Wärmespiel hochkant](bilder/waermespiel-hochkant.png)

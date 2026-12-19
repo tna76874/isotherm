@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -133,63 +133,6 @@ pub fn track(idx: &Index, req: &TrackReq) -> io::Result<TrackResult> {
     core::track(&idx.core, &File::open(idx.dir.join("frames.isr"))?, req)
 }
 
-/// Writes a session directory as an uncompressed tar archive (the frames
-/// are already compressed). Index and temporary files are left out.
-pub fn write_tar(dir: &Path, w: &mut impl Write) -> io::Result<()> {
-    let name = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("session")
-        .to_string();
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .filter(|p| {
-            let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            !n.ends_with(".tmp") && n != "index.bin"
-        })
-        .collect();
-    files.sort();
-    for p in files {
-        let mut f = File::open(&p)?;
-        let len = f.metadata()?.len();
-        let fname = format!("{name}/{}", p.file_name().unwrap().to_string_lossy());
-        w.write_all(&tar_header(&fname, len))?;
-        // A session still recording may grow; copy exactly the announced length.
-        let copied = io::copy(&mut (&mut f).take(len), w)?;
-        if copied < len {
-            io::copy(&mut io::repeat(0).take(len - copied), w)?;
-        }
-        let pad = (512 - (len % 512) as usize) % 512;
-        w.write_all(&vec![0u8; pad])?;
-    }
-    w.write_all(&[0u8; 1024])
-}
-
-pub(crate) fn tar_header(name: &str, size: u64) -> [u8; 512] {
-    let mut h = [0u8; 512];
-    let nb = name.as_bytes();
-    h[..nb.len().min(100)].copy_from_slice(&nb[..nb.len().min(100)]);
-    let octal = |h: &mut [u8; 512], at: usize, width: usize, v: u64| {
-        let s = format!("{:0w$o}\0", v, w = width - 1);
-        h[at..at + width].copy_from_slice(s.as_bytes());
-    };
-    octal(&mut h, 100, 8, 0o644);
-    octal(&mut h, 108, 8, 0);
-    octal(&mut h, 116, 8, 0);
-    octal(&mut h, 124, 12, size);
-    octal(&mut h, 136, 12, crate::capture::now_ms() / 1000);
-    h[148..156].copy_from_slice(b"        ");
-    h[156] = b'0';
-    h[257..263].copy_from_slice(b"ustar\0");
-    h[263..265].copy_from_slice(b"00");
-    let sum: u32 = h.iter().map(|&b| b as u32).sum();
-    let s = format!("{:06o}\0 ", sum);
-    h[148..156].copy_from_slice(s.as_bytes());
-    h
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,10 +207,6 @@ mod tests {
         assert_eq!(a, b);
         assert!(a[0] >= t.min.iter().cloned().fold(f32::MAX, f32::min) - 0.3 && a.windows(2).all(|w| w[0] <= w[1]), "{a:?}");
 
-        let mut tar = Vec::new();
-        write_tar(&session::session_dir(&tmp, &id).unwrap(), &mut tar).unwrap();
-        assert_eq!(tar.len() % 512, 0);
-        assert_eq!(&tar[257..262], b"ustar");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

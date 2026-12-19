@@ -120,3 +120,18 @@ pub fn default_data_dir() -> std::path::PathBuf {
         None => "data".into(),
     }
 }
+
+/// Opens a web page outside the app, in the user's browser.
+pub fn open_external(url: &str) {
+    let mut cmd = if cfg!(windows) {
+        // Not through cmd: '&' in the address would end it.
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+    };
+    if let Err(e) = cmd.arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        tracing::warn!("cannot open {url}: {e}");
+    }
+}

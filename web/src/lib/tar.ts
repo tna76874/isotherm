@@ -1,5 +1,5 @@
 // The tar layout of "Rohdaten": <id>/<file>, ustar headers, 512-byte blocks
-// (as crates/isotherm-server/src/analysis.rs write_tar / session.rs import_tar).
+// (as crates/isotherm-server/src/archive.rs / session.rs import_tar).
 
 export interface TarEntry {
   /** Name inside the session folder. */
@@ -25,19 +25,32 @@ function octal(b: Uint8Array): number {
   return parseInt(t, 8)
 }
 
+/** Size of an entry: octal, or binary from 8 GiB on (as GNU tar does it). */
+function sizeField(b: Uint8Array): number {
+  if (!(b[0] & 0x80)) return octal(b)
+  const n = [...b.subarray(1)].reduce((s, x) => s * 256 + x, 0)
+  if (b[0] !== 0x80 || !Number.isSafeInteger(n)) throw new Error('kaputter tar-Kopf')
+  return n
+}
+
 export const plainName = (n: string) => !!n && !n.startsWith('.') && !/[/\\:\0]/.test(n)
 
 /** Reads the entries of a tar; `read(off, len)` returns bytes of the archive. */
 export function listTar(size: number, read: (off: number, len: number) => Uint8Array): TarEntry[] {
   const out: TarEntry[] = []
+  const incomplete = () => new Error('Das Archiv ist unvollständig (abgebrochener Download, oder es fehlt ein Teil).')
   let pos = 0
+  let ended = false
   while (pos + 512 <= size) {
     const h = read(pos, 512)
-    if (h.every((b) => b === 0)) break
+    if (h.every((b) => b === 0)) {
+      ended = true
+      break
+    }
     let name = cstr(h.subarray(0, 100))
     const prefix = cstr(h.subarray(345, 500))
     if (text.decode(h.subarray(257, 262)) === 'ustar' && prefix) name = `${prefix}/${name}`
-    const len = octal(h.subarray(124, 136))
+    const len = sizeField(h.subarray(124, 136))
     const type = String.fromCharCode(h[156] || 48)
     pos += 512
     if (type === '0' || type === '\0') {
@@ -46,13 +59,15 @@ export function listTar(size: number, read: (off: number, len: number) => Uint8A
       const file = parts[parts.length - 1]
       const dir = parts.length === 2 ? parts[0] : ''
       if (!plainName(file) || (dir && !plainName(dir))) throw new Error(`unerwarteter Name im Archiv: ${name}`)
-      if (pos + len > size) throw new Error('Archiv ist unvollständig')
+      if (pos + len > size) throw incomplete()
       out.push({ name: file, dir, offset: pos, size: len })
     } else if (type !== '5') {
       throw new Error(`Eintragstyp ${type} im Archiv nicht erlaubt`)
     }
     pos += Math.ceil(len / 512) * 512
   }
+  // Empty blocks mark the end: without them something is missing.
+  if (!ended) throw incomplete()
   return out
 }
 
@@ -71,7 +86,11 @@ export function tarHeader(name: string, size: number, mtime = Math.floor(Date.no
   put(100, 8, '0000644\0')
   put(108, 8, '0000000\0')
   put(116, 8, '0000000\0')
-  put(124, 12, size.toString(8).padStart(11, '0') + '\0')
+  if (size < 2 ** 33) put(124, 12, size.toString(8).padStart(11, '0') + '\0')
+  else {
+    h[124] = 0x80
+    new DataView(h.buffer).setBigUint64(128, BigInt(size))
+  }
   put(136, 12, mtime.toString(8).padStart(11, '0') + '\0')
   put(148, 8, '        ')
   h[156] = 48

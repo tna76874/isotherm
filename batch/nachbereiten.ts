@@ -15,6 +15,7 @@ import { SAMPLE, SCAN_LONG, choose, ocrResult, plausible, scenesOf, seen } from 
 import type { OcrLine, OcrResult, Seen } from '../web/src/lib/ocrscan.ts'
 import type { Transcript } from '../web/src/lib/transcribe.svelte.ts'
 import { MODELS, decodeAudio, ocrNets, pixels, whisper } from './engines.ts'
+import { listTar } from '../web/src/lib/tar.ts'
 import { clean, json, lines, refreshTable, refreshReadme, writeWhole } from './files.ts'
 import { overview, summary, type Row } from './summary.ts'
 
@@ -22,7 +23,8 @@ const HELP = `Isotherm-Messungen nachbereiten: Ton transkribieren, Schrift in de
 lesen, Zusammenfassungen schreiben.
 
   nachbereiten [ORDNER …]     Ordner mit Messungen (auch mit Unterordnern) oder
-                              exportierten .tar-Dateien; ohne Angabe: der aktuelle
+                              exportierten .tar-Dateien (auch in
+                              Teilen: .tar.001, .tar.002, …); ohne Angabe: der aktuelle
 
   --ton-behalten      Tonspuren nicht löschen (sonst: nach dem Transkribieren weg,
                       außer es wurde kaum etwas verstanden)
@@ -104,7 +106,8 @@ function find(dir: string, depth = 0): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name)
     if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'isotherm-werkzeug') for (const s of find(p, depth + 1)) out.add(s)
-    else if (e.isFile() && e.name.endsWith('.tar')) {
+    // An export, or the first part of one (….tar.001, ….tar.002, …).
+    else if (e.isFile() && /\.tar(\.0*1)?$/.test(e.name)) {
       const s = unpack(p)
       if (s) out.add(s)
     }
@@ -112,54 +115,78 @@ function find(dir: string, depth = 0): string[] {
   return [...out].sort()
 }
 
-/** Unpacks an export (flat ustar, one folder) once; null if it is something else. */
+/** The export `file` belongs to: itself, or all parts in order. */
+function partsOf(file: string): string[] {
+  const m = file.match(/^(.*\.tar)\.(\d+)$/)
+  if (!m) return [file]
+  const out: string[] = []
+  for (let n = 1; ; n++) {
+    const p = `${m[1]}.${String(n).padStart(m[2].length, '0')}`
+    if (!fs.existsSync(p)) return out
+    out.push(p)
+  }
+}
+
+/** Unpacks an export (one folder) once; null if it is something else. */
 function unpack(file: string): string | null {
-  const fd = fs.openSync(file, 'r')
+  const parts: { fd: number; from: number; size: number }[] = []
+  let size = 0
   let tmp = ''
   try {
-    const head = Buffer.alloc(512)
-    const size = fs.fstatSync(fd).size
-    const text = (a: number, n: number) => head.toString('utf8', a, a + n).replace(/\0.*$/s, '')
-    let top = ''
-    for (let at = 0; at + 512 <= size; ) {
-      fs.readSync(fd, head, 0, 512, at)
-      if (!head[0]) break
-      if (text(257, 5) !== 'ustar') return null
-      const len = parseInt(text(124, 12), 8)
-      const parts = text(0, 100).split('/')
-      // Only <folder>/<file>: nothing can end up elsewhere.
-      if (!Number.isFinite(len) || parts.length !== 2 || parts.some((x) => !x || x.startsWith('.') || x.includes('\\')) || (top && parts[0] !== top)) return null
-      if (!top) {
-        top = parts[0]
-        const target = path.join(path.dirname(file), top)
-        if (fs.existsSync(target)) return isSession(target) ? target : null
-        if (opt.probe) {
-          console.log(`${file}: würde entpackt`)
-          return null
-        }
-        tmp = `${target}.entpacken`
-        fs.rmSync(tmp, { recursive: true, force: true })
-        fs.mkdirSync(tmp)
-      }
-      const out = fs.openSync(path.join(tmp, parts[1]), 'w')
-      const buf = Buffer.alloc(1 << 20)
-      for (let done = 0; done < len; ) {
-        const n = fs.readSync(fd, buf, 0, Math.min(buf.length, len - done), at + 512 + done)
-        if (!n) throw new Error(`${file}: abgeschnitten`)
-        fs.writeSync(out, buf, 0, n)
-        done += n
-      }
-      fs.closeSync(out)
-      at += 512 + Math.ceil(len / 512) * 512
+    for (const p of partsOf(file)) {
+      const fd = fs.openSync(p, 'r')
+      parts.push({ fd, from: size, size: fs.fstatSync(fd).size })
+      size += parts[parts.length - 1].size
     }
-    if (!tmp || !isSession(tmp)) return null
-    const target = tmp.replace(/\.entpacken$/, '')
+    const read = (at: number, len: number) => {
+      const b = Buffer.alloc(len)
+      let done = 0
+      for (const p of parts) {
+        while (done < len && at + done >= p.from && at + done < p.from + p.size) {
+          const n = fs.readSync(p.fd, b, done, Math.min(len - done, p.from + p.size - at - done), at + done - p.from)
+          if (!n) throw new Error('lässt sich nicht lesen')
+          done += n
+        }
+      }
+      return b
+    }
+    // Something else that is called .tar.
+    if (size < 512 || read(257, 5).toString() !== 'ustar') return null
+    const entries = listTar(size, read)
+    const top = entries[0]?.dir
+    if (!top || entries.some((e) => e.dir !== top)) return null
+    const target = path.join(path.dirname(file), top)
+    if (fs.existsSync(target)) return isSession(target) ? target : null
+    if (opt.probe) {
+      console.log(`${file}: würde entpackt`)
+      return null
+    }
+    tmp = `${target}.entpacken`
+    fs.rmSync(tmp, { recursive: true, force: true })
+    fs.mkdirSync(tmp)
+    for (const e of entries) {
+      const out = fs.openSync(path.join(tmp, e.name), 'w')
+      try {
+        for (let done = 0; done < e.size; ) {
+          const b = read(e.offset + done, Math.min(1 << 20, e.size - done))
+          fs.writeFileSync(out, b)
+          done += b.length
+        }
+      } finally {
+        fs.closeSync(out)
+      }
+    }
+    if (!isSession(tmp)) return null
     fs.renameSync(tmp, target)
     tmp = ''
     console.log(`Entpackt: ${file} (die .tar bleibt, auch mit ihrem Ton)`)
     return target
+  } catch (e) {
+    // One broken download does not stop the others.
+    console.error(`${file}: ${(e as Error).message}`)
+    return null
   } finally {
-    fs.closeSync(fd)
+    for (const p of parts) fs.closeSync(p.fd)
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
   }
 }

@@ -1,5 +1,10 @@
 <script lang="ts">
   import { isClient } from './remote.svelte'
+  import Export from './Export.svelte'
+  import Nextcloud from './Nextcloud.svelte'
+  import { cloud, cloudAvailable, cloudReady, cloudText, evict, fetchSession, loadCloud } from './nextcloud.svelte'
+  import { gather } from './importfiles'
+  import { inAndroidApp } from './save'
   import CopyError from './CopyError.svelte'
   import SensorPanel from './SensorPanel.svelte'
   import { camera } from './camera.svelte'
@@ -17,7 +22,7 @@
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
-  import { saveBlob, saveUrl } from './save'
+  import { saveBlob } from './save'
   import { fmtBytes, fmtDuration, fmtDate, fmtTime, kindLabel } from './format'
   import { MODELS, loadTranscript, saveTxSettings, transcribeSession, tx, type Transcript } from './transcribe.svelte'
   import { loadOcr, ocr, ocrSession, type OcrResult } from './ocr.svelte'
@@ -44,25 +49,57 @@
   onMount(() => {
     loadSessions()
     poll()
+    loadCloud()
+    const t = setInterval(loadCloud, 3000)
+    return () => clearInterval(t)
   })
+
+  // --- Nextcloud -----------------------------------------------------------------
+  let cloudDialog = $state<HTMLDialogElement>()
+  let cloudOpen = $state(false)
+  let exportDialog = $state<HTMLDialogElement>()
+  let exportOpen = $state(false)
+  const synced = $derived(new Set(cloudReady() ? cloud.state!.synced : []))
+  /** Measurements came or went through the Nextcloud: look again. */
+  const syncedKey = $derived([...synced].join())
+  $effect(() => {
+    if (syncedKey) untrack(loadSessions)
+  })
+  function openCloud() {
+    cloudOpen = true
+    cloudDialog?.showModal()
+  }
 
   // --- import (.tar from "Rohdaten", e.g. phone → PC) ---------------------------
   let importInput = $state<HTMLInputElement | null>(null)
   let importing = $state<{ name: string; progress: number } | null>(null)
   let importError = $state('')
-  async function importFile(file: File | undefined) {
-    if (!file) return
+  let folderInput = $state<HTMLInputElement | null>(null)
+  /** One measurement or several: .tar files, all parts of one, or folders. */
+  async function importFiles(list: FileList | null | undefined) {
+    const files = [...(list ?? [])]
+    if (!files.length) return
     importError = ''
-    importing = { name: file.name, progress: 0 }
+    const failed: string[] = []
+    let id: string | null = null
     try {
-      const id = await importSession(file, (f) => importing && (importing.progress = f))
+      for (const f of await gather(files)) {
+        importing = { name: f.name, progress: 0 }
+        try {
+          id = await importSession(f.blob, (p) => importing && (importing.progress = p))
+        } catch (e) {
+          failed.push(`${f.name}: ${(e as Error).message}`)
+        }
+      }
       await loadSessions()
-      onselect(id)
+      if (id) onselect(id)
     } catch (e) {
-      importError = (e as Error).message
+      failed.push((e as Error).message)
     } finally {
       importing = null
+      importError = failed.join('\n')
       if (importInput) importInput.value = ''
+      if (folderInput) folderInput.value = ''
     }
   }
   const recordingId = $derived(server.status?.recording?.id ?? null)
@@ -72,6 +109,13 @@
       return !q || s.name.toLowerCase().includes(q) || s.notes.toLowerCase().includes(q) || s.id.includes(q)
     }),
   )
+  /** Measurements that are only in the cloud, in between the others. */
+  const listed = $derived.by(() => {
+    const here = new Set(sessions.map((s) => s.id))
+    const q = filter.trim().toLowerCase()
+    const away = cloudReady() ? cloud.state!.cloud.filter((c) => !here.has(c.id) && (!q || c.name.toLowerCase().includes(q) || c.id.includes(q))) : []
+    return [...shown.map((s) => ({ s, c: null })), ...away.map((c) => ({ s: null, c }))].sort((a, b) => (b.s ?? b.c)!.started_ms - (a.s ?? a.c)!.started_ms)
+  })
   const totalBytes = $derived(sessions.reduce((a, s) => a + s.bytes, 0))
 
   // --- the open session --------------------------------------------------------
@@ -97,6 +141,7 @@
   let tool = $state<'spot' | 'rect' | null>(null)
   let selected = $state<string | null>(null)
   let loadedFor = ''
+  let savedKey = ''
 
   const frames = $derived(timeline?.frames ?? 0)
   const last = $derived(Math.max(0, frames - 1))
@@ -138,6 +183,7 @@
       loadDocs(id)
       cur = Math.min(from, Math.max(0, timeline.frames - 1))
       loadedFor = id
+      savedKey = JSON.stringify({ regions: $state.snapshot(regions), from, to, corrected, turnBy })
       if (regions.length && timeline.frames) runTrack()
     } catch (e) {
       loadError = (e as Error).message
@@ -161,6 +207,10 @@
     const data = { regions: $state.snapshot(regions), from, to, corrected, turnBy }
     const id = meta?.id
     if (!id || id !== loadedFor) return
+    // Only looked at: nothing to write (and to synchronise).
+    const key = JSON.stringify(data)
+    if (key === savedKey) return
+    savedKey = key
     clearTimeout(saveTimer)
     saveTimer = setTimeout(() => api.putAnalysis(id, data).catch(() => {}), 700)
   })
@@ -741,9 +791,15 @@
   }
   async function remove() {
     if (!meta) return
-    if (!confirm(`Messung „${meta.name}“ (${fmtBytes(meta.bytes)}) endgültig löschen?`)) return
+    const size = `Messung „${meta.name}“ (${fmtBytes(meta.bytes)})`
+    const inCloud = synced.has(meta.id)
+    const text = inCloud
+      ? `${size} von diesem Gerät löschen?\n\nSie bleibt in der Nextcloud und lässt sich von dort wieder laden.`
+      : `${size} endgültig löschen?${cloudReady() ? '\n\nSie ist noch NICHT vollständig in der Nextcloud gesichert.' : ''}`
+    if (!confirm(text)) return
     try {
-      await api.deleteSession(meta.id)
+      if (!inCloud) await api.deleteSession(meta.id)
+      else if (!(await evict(meta.id))) throw new Error(cloud.error)
       meta = null
       onselect(null)
       loadSessions()
@@ -800,6 +856,19 @@
 
 <svelte:window onkeydown={onKey} />
 
+<dialog bind:this={cloudDialog} class="sheet" onclose={() => (cloudOpen = false)} onclick={(e) => e.target === cloudDialog && cloudDialog?.close()}>
+  <div>
+    <header class="plain"><b>Nextcloud</b><button onclick={() => cloudDialog?.close()} aria-label="Schließen">✕</button></header>
+    {#if cloudOpen}<Nextcloud />{/if}
+  </div>
+</dialog>
+<dialog bind:this={exportDialog} class="sheet" onclose={() => (exportOpen = false)} onclick={(e) => e.target === exportDialog && exportDialog?.close()}>
+  <div>
+    <header class="plain"><b>Rohdaten laden</b><button onclick={() => exportDialog?.close()} aria-label="Schließen">✕</button></header>
+    {#if exportOpen && meta}<Export id={meta.id} />{/if}
+  </div>
+</dialog>
+
 <div class="analysis" class:has-open={!!sessionId}>
   <!-- Session list ------------------------------------------------------------>
   <nav class="list">
@@ -808,10 +877,18 @@
       <button class="ghost" onclick={loadSessions} title="Aktualisieren">↻</button>
     </div>
     <div class="import">
-      <button onclick={() => importInput?.click()} disabled={!!importing} title="Rohdaten-Datei (.tar) einer Messung von einem anderen Gerät übernehmen">
+      {#if cloudAvailable() && cloud.state}
+        {@const t = cloudText(cloud.state)}
+        <button class="cloud {t.kind}" onclick={openCloud} title="Abgleich mit der Nextcloud">☁ {t.kind === 'ok' ? '✓ ' : ''}{t.text}</button>
+      {/if}
+      <button onclick={() => importInput?.click()} disabled={!!importing} title="Eine Messung von einem anderen Gerät übernehmen: .tar-Datei, oder alle Teile davon zusammen auswählen">
         ⤒ Messung importieren
       </button>
-      <input bind:this={importInput} type="file" accept=".tar,application/x-tar" hidden onchange={(e) => importFile(e.currentTarget.files?.[0])} />
+      {#if !inAndroidApp()}
+        <button class="link-btn" onclick={() => folderInput?.click()} disabled={!!importing} title="Ordner einer oder mehrerer Messungen, z. B. aus der Nextcloud">Ordner importieren …</button>
+        <input bind:this={folderInput} type="file" webkitdirectory hidden onchange={(e) => importFiles(e.currentTarget.files)} />
+      {/if}
+      <input bind:this={importInput} type="file" multiple hidden onchange={(e) => importFiles(e.currentTarget.files)} />
       {#if importing}
         <div class="import-progress">
           <span>{importing.progress < 1 ? `Lade ${importing.name} … ${Math.round(importing.progress * 100)} %` : 'Entpacke …'}</span>
@@ -821,14 +898,27 @@
       {#if importError}<CopyError text={importError} context="Import" />{/if}
     </div>
     <ul>
-      {#each shown as s (s.id)}
-        <li class:active={s.id === sessionId}>
-          <button onclick={() => onselect(s.id)}>
-            <b>{s.name}{#if s.id === recordingId}<span class="live-dot" title="Wird gerade aufgenommen"></span>{/if}</b>
-            <span>{fmtDate(s.started_ms)} · {s.ended_ms ? fmtDuration(s.ended_ms - s.started_ms) : s.id === recordingId ? 'läuft' : 'abgebrochen'}</span>
-            <span>{s.frames.toLocaleString('de-DE')} Bilder · {fmtBytes(s.bytes)}{s.markers ? ` · ${s.markers} Markierungen` : ''}</span>
-          </button>
-        </li>
+      {#each listed as { s, c } (s?.id ?? c!.id)}
+        {#if s}
+          <li class:active={s.id === sessionId}>
+            <button onclick={() => onselect(s.id)}>
+              <b>{s.name}{#if s.id === recordingId}<span class="live-dot" title="Wird gerade aufgenommen"></span>{/if}</b>
+              <span>{fmtDate(s.started_ms)} · {s.ended_ms ? fmtDuration(s.ended_ms - s.started_ms) : s.id === recordingId ? 'läuft' : 'abgebrochen'}</span>
+              <span>{s.frames.toLocaleString('de-DE')} Bilder · {fmtBytes(s.bytes)}{s.markers ? ` · ${s.markers} Markierungen` : ''}{#if synced.has(s.id)}<i class="in-cloud" title="Auch in der Nextcloud">{' · ☁ ✓'}</i>{/if}</span>
+            </button>
+          </li>
+        {:else if c}
+          {@const now = cloud.state?.current?.id === c.id ? cloud.state.current : null}
+          <li class="away">
+            <button onclick={() => fetchSession(c.id)} disabled={c.wanted} title="Aus der Nextcloud auf dieses Gerät laden">
+              <b>☁ {c.name}</b>
+              <span>{fmtDate(c.started_ms)}{c.ended_ms ? ` · ${fmtDuration(c.ended_ms - c.started_ms)}` : ''} · {fmtBytes(c.bytes)}</span>
+              <span class="get"
+                >{now ? `Wird geladen … ${Math.floor((now.done / (now.total || 1)) * 100)} %` : !c.wanted ? '⤓ Auf dieses Gerät laden' : cloud.state?.waiting_wifi ? 'Wartet auf WLAN' : cloud.state?.no_space ? 'Zu wenig Platz auf dem Gerät' : 'Wird gleich geladen'}</span
+              >
+            </button>
+          </li>
+        {/if}
       {:else}
         <li class="empty">{sessions.length ? 'Keine Treffer.' : 'Noch keine Messungen. Im Live-Tab „Messung starten“ oder oben eine Messung importieren.'}</li>
       {/each}
@@ -853,8 +943,8 @@
         <button class="ghost back" onclick={() => onselect(null)}>← Messungen</button>
         <input class="title" bind:value={nameDraft} onblur={saveMeta} onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} />
         <div class="actions">
-          <button onclick={() => api.download(meta!.id).catch((e) => (loadError = (e as Error).message))} title="Alle Rohdaten als .tar (für isotherm export oder Archiv)">⤓ Rohdaten</button>
-          {#if !isClient()}<button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>Löschen</button>{/if}
+          <button onclick={() => ((exportOpen = true), exportDialog?.showModal())} title="Alle Rohdaten als .tar, auf Wunsch in mehreren Teilen">⤓ Rohdaten</button>
+          {#if !isClient()}<button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>{synced.has(meta.id) ? 'Vom Gerät löschen' : 'Löschen'}</button>{/if}
         </div>
       </div>
       <div class="facts">
@@ -1239,6 +1329,27 @@
     display: grid;
     gap: 6px;
     padding: 0 10px 10px;
+  }
+  .import .cloud {
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .import .cloud.ok {
+    color: #7bd88f;
+  }
+  .import .cloud.bad {
+    color: #ff8f93;
+  }
+  .in-cloud {
+    font-style: normal;
+    color: #7bd88f;
+  }
+  .list li.away button {
+    opacity: 0.8;
+  }
+  .list li.away .get {
+    color: var(--accent);
   }
   .import-progress {
     display: grid;

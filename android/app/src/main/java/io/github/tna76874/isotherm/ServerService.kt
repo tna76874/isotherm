@@ -14,6 +14,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -170,6 +173,22 @@ class ServerService : Service() {
         }
     }
 
+    // --- network: the Nextcloud is synchronised over WLAN only, unless the user allows more ---
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+            Native.setMetered(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        // Until the next network is known.
+        override fun onLost(network: Network) = Native.setMetered(true)
+    }
+
+    private fun watchNetwork() {
+        // Mobile data until Android says otherwise: nothing is used up by mistake.
+        Native.setMetered(true)
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback) }
+            .onFailure { Log.w(TAG, "network state: $it") }
+    }
+
     private var connection: UsbDeviceConnection? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -194,11 +213,12 @@ class ServerService : Service() {
         super.onCreate()
         instance = this
         val data = chooseDataDir()
-        val p = Native.start(data.absolutePath, PORT)
+        val p = Native.start(data.absolutePath, filesDir.absolutePath, PORT)
         port = if (p > 0) p else PORT
         storageDir = data.absolutePath
         Log.i(TAG, "server on port $port, data in $data")
 
+        watchNetwork()
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -301,6 +321,7 @@ class ServerService : Service() {
         stopSensors()
         instance = null
         unregisterReceiver(usbReceiver)
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         disconnect()
         // Ends a running recording cleanly (session.json gets its end time).
         Native.stop()

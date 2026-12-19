@@ -29,6 +29,8 @@ use isotherm_core::record::Writer;
 use isotherm_core::{ThermalFrame, HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::size_field;
+
 pub const FORMAT: &str = "isotherm-session/1";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -656,16 +658,8 @@ impl From<io::Error> for ImportError {
 }
 
 /// A plain file or directory name: no paths, nothing hidden.
-fn plain_name(n: &str) -> bool {
+pub(crate) fn plain_name(n: &str) -> bool {
     !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\', ':', '\0'])
-}
-
-fn octal(field: &[u8]) -> Option<u64> {
-    let t = std::str::from_utf8(field).ok()?.trim_matches(|c: char| c == '\0' || c == ' ');
-    if t.is_empty() {
-        return Some(0);
-    }
-    u64::from_str_radix(t, 8).ok()
 }
 
 fn cstr(field: &[u8]) -> String {
@@ -690,22 +684,24 @@ pub fn import_tar(data: &Path, input: &mut impl Read) -> Result<String, ImportEr
 
 fn unpack(input: &mut impl Read, dir: &Path) -> Result<String, ImportError> {
     let bad = |m: &str| ImportError::Invalid(m.to_string());
+    let incomplete = || bad("Archiv ist unvollständig (abgebrochener Download, oder es fehlt ein Teil)");
     let mut top: Option<String> = None;
     let mut header = [0u8; 512];
     loop {
         match input.read_exact(&mut header) {
             Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && top.is_some() => break,
+            // The end is marked by empty blocks: without them something is missing.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && top.is_some() => return Err(incomplete()),
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(bad("Datei ist leer oder kein tar-Archiv")),
             Err(e) => return Err(e.into()),
         }
         if header.iter().all(|&b| b == 0) {
             break;
         }
-        if &header[257..262] != b"ustar" && top.is_none() && octal(&header[124..136]).is_none() {
+        if &header[257..262] != b"ustar" && top.is_none() && size_field(&header[124..136]).is_none() {
             return Err(bad("kein tar-Archiv"));
         }
-        let size = octal(&header[124..136]).ok_or_else(|| bad("beschädigter Eintrag"))?;
+        let size = size_field(&header[124..136]).ok_or_else(|| bad("beschädigter Eintrag"))?;
         let mut name = cstr(&header[0..100]);
         let prefix = cstr(&header[345..500]);
         if &header[257..262] == b"ustar" && !prefix.is_empty() {
@@ -730,7 +726,7 @@ fn unpack(input: &mut impl Read, dir: &Path) -> Result<String, ImportError> {
                 let copied = io::copy(&mut input.by_ref().take(size), &mut out)?;
                 out.flush()?;
                 if copied < size {
-                    return Err(bad("Archiv ist unvollständig (abgebrochener Download?)"));
+                    return Err(incomplete());
                 }
                 io::copy(&mut input.by_ref().take(padded - size), &mut io::sink())?;
             }
@@ -922,12 +918,12 @@ mod tests {
         fs::write(src.join("session.json"), meta_json(id, started_ms)).unwrap();
         fs::write(src.join("frames.isr"), vec![7u8; 1000]).unwrap();
         let mut tar = Vec::new();
-        crate::analysis::write_tar(&src, &mut tar).unwrap();
+        crate::archive::Archive::plan(&src).unwrap().write(0, u64::MAX, &mut tar).unwrap();
         tar
     }
 
     fn raw_entry(name: &str, body: &[u8]) -> Vec<u8> {
-        let mut v = crate::analysis::tar_header(name, body.len() as u64).to_vec();
+        let mut v = crate::archive::header(name, body.len() as u64, 0).to_vec();
         v.extend_from_slice(body);
         v.resize(v.len().div_ceil(512) * 512, 0);
         v
@@ -984,6 +980,8 @@ mod tests {
         // Cut off in the middle (aborted download).
         let tar = archive("cut", 5);
         assert!(import_tar(&data, &mut &tar[..700]).is_err());
+        // The last part is missing, cut exactly between two files.
+        assert!(import_tar(&data, &mut &tar[..tar.len() - 1024]).is_err());
         assert!(list(&data).is_empty());
         assert!(fs::read_dir(sessions_dir(&data)).unwrap().next().is_none(), "leftovers");
     }

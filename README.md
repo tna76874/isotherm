@@ -7,7 +7,7 @@ Erwachsene vor der Kamera, bedient nur mit der warmen Hand.
 
 | | |
 |---|---|
-| **Mess-App** | Live-Bild mit Paletten, Min/Max, Messpunkten und Vollbild · verlustfreie Aufnahme aller Rohdaten mit Markierungen · Auswertung mit Zeitverlauf, Messpunkten/-feldern, Objektverfolgung, CSV · Halo-Korrektur |
+| **Mess-App** | Live-Bild mit Paletten, Min/Max, Messpunkten und Vollbild · verlustfreie Aufnahme aller Rohdaten mit Markierungen · Auswertung mit Zeitverlauf, Messpunkten/-feldern, Objektverfolgung, CSV · Abgleich mit der eigenen Nextcloud · Halo-Korrektur |
 | **Wärmespiel** | 5 Minispiele, 1 oder 2 Spieler, Bedienung über „Wärme-Knöpfe“ – Kamera aufstellen, fertig |
 | **Plattformen** | Linux x86_64 (auch als Flatpak), Raspberry Pi mit 64-Bit-System (arm64), Windows 10/11, Android 8+ |
 
@@ -134,9 +134,15 @@ dann die drei Befehle oben.
 Mess-App öffnet sich in ihrem eigenen Fenster (WebView2, bei Windows dabei). Die
 Kamera wird als normale USB-Kamera über Windows gelesen, ein extra Treiber ist
 nicht nötig. Messungen liegen unter `%LOCALAPPDATA%\Isotherm`, Downloads in
-`Downloads\Isotherm`. Wärmespiel: `isotherm-….exe game` in der
-Eingabeaufforderung. Die Datei ist nicht signiert; Windows SmartScreen fragt
-beim ersten Start nach („Weitere Informationen“ → „Trotzdem ausführen“).
+`Downloads\Isotherm`.
+
+**Wärmespiel:** `waermespiel-…-windows-x86_64.exe` laden und doppelklicken, das
+Spiel startet sofort im Vollbild. Beenden mit `Alt`+`F4`. Es ist ein eigenes
+Programm und braucht die Mess-App nicht; beide gleichzeitig geht nicht, die
+Kamera kann nur eines benutzen.
+
+Die Dateien sind nicht signiert; Windows SmartScreen fragt beim ersten Start
+nach („Weitere Informationen“ → „Trotzdem ausführen“).
 
 ### Linux ohne Installation: ein Befehl, ein Ordner
 
@@ -227,11 +233,13 @@ Mittel/Max) läuft als Kurve unter dem Bild mit (letzte 1–30 Minuten, CSV-Expo
 Beim Start einer Messung werden die Punkte in die Auswertung übernommen.
 
 **Messung:** zeichnet *alle* Rohbilder verlustfrei auf (25, 5 oder 1 Bild/s),
-dazu Orte, Markierungen (`M`) und Fotos (`P`).
+dazu Orte, Markierungen (`M`) und Fotos (`P`). Wird der Speicher knapp, zeigt die
+App die verbleibende Zeit und beendet die Messung sauber, bevor er voll ist.
 
 **Auswertung** (Reiter oben):
 - Liste aller Messungen mit Suche, Größe, freiem Speicher; umbenennen, Notizen,
-  löschen, Rohdaten als `.tar` herunterladen.
+  löschen, Rohdaten als `.tar` herunterladen, auf Wunsch
+  [in mehreren Teilen](#messungen-auf-ein-anderes-gerät-bringen).
 - Abspielen mit Zeitleiste (Min/Mittel/Max des ganzen Bildes, Markierungen),
   Einzelbild vor/zurück (`←`/`→`, mit Umschalt 1 s), Geschwindigkeit 0,25–30×.
 - Messpunkte und -felder setzen, **Auswerten**: Temperaturverlauf über die ganze
@@ -297,6 +305,45 @@ in die Zwischenablage, zum Weiterschicken.
 
 **Halo-Korrektur:** siehe unten.
 
+### Nextcloud: Messungen auf allen Geräten
+
+Einmal verbinden, danach hält Isotherm den Ordner in der Nextcloud und die
+Messungen auf dem Gerät von selbst gleich.
+
+1. **Messungen → ☁ Mit Nextcloud verbinden**, dann eines von beiden:
+   - **QR-Code scannen:** in der Nextcloud unter *Einstellungen → Sicherheit*
+     ganz unten **Neues App-Passwort erstellen**, dann **QR-Code für mobile Apps
+     anzeigen**. Ein Bild des Codes geht auch.
+   - **Im Browser anmelden:** Adresse der Nextcloud eingeben, anmelden, **Zugriff
+     gewähren**.
+2. **Ordner wählen** (oder anlegen). Fertig. Messungen, die dort schon liegen,
+   kommen auch auf dieses Gerät.
+
+| | |
+|---|---|
+| **Wann** | von selbst, sobald eine Messung beendet ist (nicht schon während der Aufnahme), und nach jeder Änderung, auf dem Handy **nur über WLAN** (abschaltbar). Abgebrochene Übertragungen gehen dort weiter, wo sie waren. |
+| **Was** | je Messung ein Ordner mit denselben Dateien wie auf dem Gerät, kein Archiv. Die große Aufnahme geht einmal durchs Netz, danach nur noch geänderte kleine Dateien. Auf dem Gerät entsteht keine zweite Kopie. |
+| **Vom Gerät löschen** | schafft Platz; die Messung bleibt in der Nextcloud, steht mit ☁ in der Liste und lässt sich mit **Auf dieses Gerät laden** zurückholen. |
+| **In der Nextcloud gelöscht** | bleibt auf dem Gerät und wird nicht wieder hochgeladen. |
+| **Auf zwei Geräten geändert** | die neuere Fassung gilt; die ältere bleibt als `.name.bak` auf dem Gerät oder als Version in der Nextcloud. |
+| **Tonspur gelöscht** | (nach dem Transkribieren) verschwindet auch in der Nextcloud. |
+
+**Prüfsummen:** Zu jeder Datei gibt es eine SHA-256-Prüfsumme, gesammelt in
+`checksums.sha256` im Ordner der Messung. Nach dem Hochladen rechnet die
+Nextcloud die Summe der gespeicherten Datei nach, nach dem Herunterladen das
+Gerät. Stimmt etwas nicht, wird noch einmal übertragen und nichts Beschädigtes
+übernommen. Bevor eine Messung vom Gerät gelöscht wird, muss feststehen, dass
+die Kopie in der Nextcloud dieselbe ist; kann der Server nicht selbst rechnen,
+wird sie dafür einmal gelesen. Von Hand prüfen: `sha256sum -c checksums.sha256`.
+
+**Zugang:** Gespeichert wird nur ein App-Passwort, nicht das eigene, und zwar auf
+dem Gerät (`nextcloud.json`, nur für den eigenen Benutzer lesbar). Es lässt sich
+in der Nextcloud unter *Geräte & Sitzungen* jederzeit widerrufen. Über die
+Fernsteuerung ist die Nextcloud-Einstellung nicht erreichbar. Läuft Isotherm
+dagegen als offener Server im Netz (`./isotherm`, Port 8080), kann jeder, der ihn
+erreicht, auch den Abgleich bedienen. Die Nextcloud braucht `https` mit einem
+öffentlich gültigen Zertifikat (z. B. Let’s Encrypt), selbst signierte gehen nicht.
+
 ### Fernsteuerung (vom PC, Tablet oder zweiten Handy)
 
 Wie bei phyphox: Das Handy misst, bedient wird es im Browser eines anderen
@@ -336,7 +383,9 @@ Bildschirm oder Beamer daneben. Spieler stehen vor der Kamera und sehen sich
 gespiegelt. Am besten ein Hintergrund ohne Heizkörper und ohne Sonne.
 
 Beim Start bittet das Spiel kurz alle aus dem Bild, um den leeren Raum zu
-lernen. Danach: **Hand in einen bunten Knopf halten, bis er voll ist** – so
+lernen. Ist die Kamera hochkant oder auf dem Kopf montiert: **↻ 90°** unten rechts
+(oder Taste `R`) dreht das Bild schrittweise, das Spielfeld wird dann hochkant.
+Das Spiel merkt sich die Lage. Danach: **Hand in einen bunten Knopf halten, bis er voll ist** – so
 wird alles bedient, ganz ohne Tastatur. Stehen zwei Personen links und rechts,
 wird es ein Duell mit geteiltem Bild.
 
@@ -354,7 +403,7 @@ Siegerehrung und Bestenliste. Punkte gehen nie unter null.
 **Betreiber-Tasten** (für Aufbau und Notfälle, `H` zeigt sie):
 `Leertaste` Start/Weiter · `Esc` Menü · `F` Vollbild · `B` Hintergrund neu
 lernen · `D` Körpererkennung einblenden · `+`/`−` Empfindlichkeit · `S`
-Spiegeln · `R` Bild 180° drehen · `1`/`2` Spielerzahl erzwingen · `M` Ton ·
+Spiegeln · `R` Bild um 90° drehen · `1`/`2` Spielerzahl erzwingen · `M` Ton ·
 `V` Sprachansage.
 
 Erkennt das Spiel Personen schlecht: `D` drücken. Grüne Flächen = erkannter
@@ -455,8 +504,8 @@ make retag                 # letzten Tag auf den aktuellen Commit verschieben, n
 ```
 
 Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für
-zwei Architekturen (x86_64, arm64), das Flatpak, die Windows-.exe und die
-signierte APK und hängt alles an ein GitHub-Release an – dort holt Obtainium die
+zwei Architekturen (x86_64, arm64), das Flatpak, die beiden Windows-Programme
+(Mess-App und Wärmespiel) und die signierte APK und hängt alles an ein GitHub-Release an – dort holt Obtainium die
 App. Außerdem veröffentlicht sie auf GitHub Pages (Branch `gh-pages`) den
 Web-Viewer und das Flatpak-Repository, aus dem installierte Flatpaks ihre
 Updates holen. Alternativ von Hand unter *Actions → Release
@@ -649,7 +698,7 @@ curl -fsSL https://raw.githubusercontent.com/tna76874/isotherm/main/packaging/na
 ```
 
 `ORDNER` ist ein Ordner mit Messungen (Unterordner werden durchsucht) oder mit
-exportierten `.tar`-Dateien (**Rohdaten**); die werden daneben entpackt.
+exportierten `.tar`-Dateien (**Rohdaten**, auch in Teilen); die werden daneben entpackt.
 
 > **Die Tonspuren werden danach gelöscht.** Wer sie behalten will, hängt
 > `--ton-behalten` an. Gelöscht wird erst, wenn der Text gespeichert ist, und nur,
@@ -681,8 +730,9 @@ exportierten `.tar`-Dateien (**Rohdaten**); die werden daneben entpackt.
 auswerten, am PC, auf dem Tablet oder auf dem Handy.
 
 1. In der Isotherm-App die Messung öffnen und **„⤓ Rohdaten“** antippen. Das
-   speichert eine `.tar`-Datei.
-2. Im Web-Viewer **„⤒ Messung importieren“** klicken und die Datei wählen.
+   speichert eine `.tar`-Datei (oder mehrere Teile).
+2. Im Web-Viewer **„⤒ Messung importieren“** klicken und die Datei wählen, bei
+   Teilen alle zusammen.
 3. Die Auswertung sieht aus wie in der App: durchblättern und abspielen,
    Punkte und Felder mit Verlauf und CSV, Foto, Kamerabild überblenden,
    Tonspuren anhören.
@@ -707,6 +757,17 @@ importieren“** auswählen – am PC wie in der Android-App. Die Messung ersche
 danach in der Liste mit allem, was dazugehört (Markierungen, Halo-Korrektur,
 Kamera-Ausrichtung). Dieselbe Messung ein zweites Mal zu importieren wird
 abgelehnt.
+
+**In mehreren Teilen:** Lange Messungen werden viele GB groß. Beim Laden der
+Rohdaten lässt sich unter **Aufteilen** die Größe der Teile wählen, z. B. für
+USB-Sticks mit FAT32 (höchstens 4 GB je Datei). Es entstehen `….tar.001`,
+`….tar.002`, … Beim Importieren **alle Teile zusammen auswählen**; fehlt einer,
+sagt die App welcher. Von Hand zusammensetzen: `cat ….tar.* > messung.tar`. Eine
+Obergrenze für die Größe einer Messung gibt es nicht.
+
+**Ordner importieren …** nimmt den Ordner einer Messung direkt, z. B. aus der
+Nextcloud heruntergeladen. Bequemer geht es mit dem
+[Abgleich über die Nextcloud](#nextcloud-messungen-auf-allen-geräten).
 
 ## Export für Python
 
@@ -758,7 +819,10 @@ for _, m in marks.iterrows():
 | GET | `/api/sessions/{id}/frames/{i}[?raw=1]` | Einzelbild als `ISO1`-Paket |
 | POST | `/api/sessions/{id}/track` | `{rois:[{kind,x,y,r,w,h,follow}], from, to, max_samples, corrected}` |
 | GET/PUT | `/api/sessions/{id}/analysis` | gespeicherte Auswertung |
-| GET | `/api/sessions/{id}/download` | alle Dateien als `.tar` |
+| GET | `/api/sessions/{id}/archive?size=…` | Größe des `.tar`, Anzahl der Teile bei `size` Bytes je Teil und ein `tag` für genau diesen Stand |
+| GET | `/api/sessions/{id}/download[?size=…&part=1…&tag=…]` | alle Dateien als `.tar`, oder ein Teil davon (409, wenn sich seit `tag` etwas geändert hat) |
+| GET | `/api/nextcloud` | Abgleich: Konto, Ordner, Fortschritt, Fehler, Messungen nur in der Cloud (nicht über die Fernsteuerung) |
+| POST | `/api/nextcloud/…` | `login {server}`, `link {code}`, `cancel`, `settings {folder, auto, wifi_only, download}`, `folders {path}`, `sync {full}`, `fetch {id}`, `evict {id}` (vom Gerät löschen), `disconnect` |
 
 ## Lizenz
 

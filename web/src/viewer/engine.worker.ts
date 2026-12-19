@@ -8,10 +8,10 @@
 // Storage: sessions/<id>/<files>, as in the server's data folder.
 
 import wasmUrl from './isotherm.wasm?url'
-import { listTar, plainName, type TarEntry } from './tar'
+import { listTar, plainName, type TarEntry } from '../lib/tar'
 
 type Req =
-  | { op: 'import'; file: File }
+  | { op: 'import'; file: Blob }
   | { op: 'write'; id: string; name: string; text: string }
   | { op: 'removeFile'; id: string; name: string }
   | { op: 'delete'; id: string }
@@ -66,7 +66,7 @@ async function readText(dir: FileSystemDirectoryHandle, name: string): Promise<s
 }
 
 /** Unpacks a "Rohdaten" archive; resolves with the session id. */
-async function importTar(file: File, progress: (f: number) => void): Promise<string> {
+async function importTar(file: Blob, progress: (f: number) => void): Promise<string> {
   const entries = listTar(file.size, (off, len) => readBytes(file, off, len))
   const meta = entries.find((e) => e.name === 'session.json')
   if (!meta || !entries.some((e) => e.name === 'frames.isr'))

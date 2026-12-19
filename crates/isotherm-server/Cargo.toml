@@ -4,6 +4,7 @@ description = "Streams a UVC thermal camera to the browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "isotherm"
 
 [lib]
 path = "src/lib.rs"
@@ -11,6 +12,12 @@ path = "src/lib.rs"
 [[bin]]
 name = "isotherm"
 path = "src/main.rs"
+
+# The game as a program of its own, for Windows: a double click starts it.
+[[bin]]
+name = "waermespiel"
+path = "src/game.rs"
+required-features = ["window"]
 
 [dependencies]
 isotherm-core = { path = "../isotherm-core" }
@@ -29,6 +36,13 @@ rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
 getrandom = "0.3"
 if-addrs = "0.16"
+# Nextcloud: HTTPS without a TLS library of the system.
+# ring and not aws-lc: needs nothing but a C compiler, also for Android and Windows.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+roxmltree = "0.21"
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 wry = { version = "0.58", optional = true, features = ["devtools"] }

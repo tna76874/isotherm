@@ -3,14 +3,18 @@
 
 pub mod analysis;
 pub mod api;
+pub mod archive;
 pub mod capture;
+pub mod cli;
 pub mod derive;
 pub mod export;
 pub mod launch;
 pub mod logbuf;
+pub mod nextcloud;
 pub mod pipeline;
 pub mod remote;
 pub mod session;
+pub mod storage;
 pub mod ui;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod uvc;
@@ -42,6 +46,9 @@ pub struct Options {
     pub ui: ui::Ui,
     /// Where calibration and sessions are stored.
     pub data: PathBuf,
+    /// Where the Nextcloud login is kept; `None`: in `data`. On Android a place
+    /// no other app can read.
+    pub private: Option<PathBuf>,
 }
 
 /// Binds the listening socket (port 0 picks a free one).
@@ -75,12 +82,18 @@ pub async fn serve(
     let app = ui::attach(app, opts.ui, opts.web).with_state(shared.clone());
     let remote = remote::Remote::new(listener.local_addr()?.ip().is_loopback());
     let app = remote.attach(app);
+    // After that: other devices in the network do not get at the Nextcloud.
+    let cloud = nextcloud::Cloud::start(shared.clone(), opts.private.unwrap_or(opts.data));
+    let app = app.merge(nextcloud::routes(cloud.clone()));
+    let watch = tokio::spawn(storage::watch(shared.clone()));
 
     tracing::info!("listening on http://{}", listener.local_addr()?);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await?;
     remote.stop();
+    cloud.stop();
+    watch.abort();
 
     // Close a running session cleanly so session.json has its end time.
     let rec = shared.pipeline.lock().unwrap().recorder.take();

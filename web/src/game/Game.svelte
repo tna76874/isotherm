@@ -10,23 +10,23 @@
   import { lut } from '../lib/palettes'
   import { fromC } from '../lib/protocol'
   import { live, useLive, onFrame } from '../lib/live.svelte'
-  import { Analyzer, type Vision, type Zone } from './vision'
+  import { Analyzer, type Turn, type Vision, type Zone } from './vision'
   import { Sound } from './sound'
   import { ALL_GAMES, type Ctx, type MiniGame, type Player } from './games'
   import Mascot from './Mascot.svelte'
   import '@fontsource-variable/nunito'
-  // Bundled so emoji show up on kiosk machines without an emoji font.
-  import '@fontsource/noto-color-emoji'
+  import './emoji.css'
 
   // --- settings (operator keys, kept in localStorage) ----------------------------
   const saved = JSON.parse(localStorage.getItem('isotherm.game') ?? '{}')
   let delta = $state<number>(saved.delta ?? 2.0)
   let mirror = $state<boolean>(saved.mirror ?? true)
-  let rotate = $state<boolean>(saved.rotate ?? false)
+  // (Earlier versions only knew upside down.)
+  let turn = $state<Turn>(saved.turn ?? (saved.rotate ? 2 : 0))
   let muted = $state<boolean>(saved.muted ?? false)
   let debug = $state(false)
   let help = $state(false)
-  $effect(() => localStorage.setItem('isotherm.game', JSON.stringify({ delta, mirror, rotate, muted })))
+  $effect(() => localStorage.setItem('isotherm.game', JSON.stringify({ delta, mirror, turn, muted })))
 
   const sound = new Sound()
   $effect(() => sound.setMuted(muted))
@@ -41,9 +41,9 @@
   let renderer: Renderer | null = null
   let sw = $state(1)
   let sh = $state(1)
-  const GW = 64
-  const GH = 48
-  /** Image rectangle on screen (4:3, letterboxed). */
+  const GW = $derived(turn % 2 ? 48 : 64)
+  const GH = $derived(turn % 2 ? 64 : 48)
+  /** Image rectangle on screen (4:3, or 3:4 when on its side; letterboxed). */
   const img = $derived.by(() => {
     const k = Math.min(sw / GW, sh / GH)
     const w = GW * k, h = GH * k
@@ -53,7 +53,7 @@
   // --- players & zones -----------------------------------------------------------
   const COLORS = ['#ff9b2f', '#3fb8ff']
   const zonesFor = (n: number): Zone[] => (n === 2 ? [{ x0: 0, x1: GW / 2 }, { x0: GW / 2, x1: GW }] : [{ x0: 0, x1: GW }])
-  const halves = zonesFor(2)
+  const halves = $derived(zonesFor(2))
   let players = $state<Player[]>([])
   /** Who is standing in the left / right half right now (smoothed). */
   let presence = $state([0, 0])
@@ -127,8 +127,12 @@
     get players() {
       return players
     },
-    gw: GW,
-    gh: GH,
+    get gw() {
+      return GW
+    },
+    get gh() {
+      return GH
+    },
     t: 0,
     sound,
     popup(text, x, y, color = '#fff') {
@@ -382,7 +386,7 @@
     // Popups
     for (const p of popups) {
       g.globalAlpha = 1 - p.t / 1.2
-      g.font = `900 ${cell * 2.4}px system-ui, sans-serif`
+      g.font = `900 ${cell * 2.4}px system-ui, 'Spiel-Emoji', sans-serif`
       g.textAlign = 'center'
       g.lineWidth = cell * 0.35
       g.strokeStyle = '#000'
@@ -418,7 +422,7 @@
     const off = onFrame((f) => {
       const zones = phase === 'play' || phase === 'result' || phase === 'countdown' || phase === 'intro' ? players.map((p) => p.zone) : halves
       const learn = phase === 'menu' && presence[0] < 0.2 && presence[1] < 0.2
-      const v = analyzer.analyze(f, zones.length ? zones : halves, { delta, mirror, rotate }, learn)
+      const v = analyzer.analyze(f, zones.length ? zones : halves, { delta, mirror, turn }, learn)
       vision = v
       // Hot range: room temperature dark, people glowing.
       const lo = Math.min(live.autoLo, fromC(30))
@@ -446,6 +450,25 @@
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {})
   }
 
+  /** A quarter turn clockwise, as seen on the screen. A running game ends: its field changes. */
+  function turnImage() {
+    turn = ((turn + (mirror ? 3 : 1)) % 4) as Turn
+    if (phase === 'calibrate') return
+    sound.stopMusic()
+    game = null
+    setPhase('menu')
+  }
+
+  // The mouse pointer shows only while it is used.
+  let pointer = $state(false)
+  let pointerTimer = 0
+  function onMove(e: PointerEvent) {
+    if (e.pointerType !== 'mouse') return
+    pointer = true
+    clearTimeout(pointerTimer)
+    pointerTimer = window.setTimeout(() => (pointer = false), 2500)
+  }
+
   // Operator keys (not needed for playing).
   function onKey(e: KeyboardEvent) {
     sound.unlock()
@@ -465,7 +488,7 @@
     else if (k === 'h' || k === '?') help = !help
     else if (k === 'b') startCalibration()
     else if (k === 's') mirror = !mirror
-    else if (k === 'r') rotate = !rotate
+    else if (k === 'r') turnImage()
     else if (k === '+' || k === '=') delta = Math.min(8, +(delta + 0.5).toFixed(1))
     else if (k === '-') delta = Math.max(0.5, +(delta - 0.5).toFixed(1))
     else if (k === '1') forcePlayers = forcePlayers === 1 ? null : 1
@@ -479,9 +502,9 @@
   const sorted = $derived([...players].sort((a, b) => b.score - a.score))
 </script>
 
-<svelte:window onkeydown={onKey} onpointerdown={() => (sound.unlock(), fullscreen())} />
+<svelte:window onkeydown={onKey} onpointermove={onMove} onpointerdown={() => (sound.unlock(), fullscreen())} />
 
-<div class="stage" bind:this={stage}>
+<div class="stage" class:pointer bind:this={stage} style:--cell="{img.cell}px">
   <canvas class="thermal" bind:this={glCanvas} style="left:{img.x}px;top:{img.y}px;width:{img.w}px;height:{img.h}px"></canvas>
   <canvas class="overlay" bind:this={overlay} style="left:{img.x}px;top:{img.y}px;width:{img.w}px;height:{img.h}px"></canvas>
 
@@ -586,14 +609,17 @@
   {#if help}
     <div class="help">
       <b>Betreiber-Tasten</b>
-      <div>Leertaste: Start / Weiter · Esc: Menü · F: Vollbild</div>
+      <div>Leertaste: Start / Weiter · Esc: Menü · F: Vollbild · Alt+F4: Beenden</div>
       <div>B: Hintergrund neu lernen · D: Körpererkennung zeigen</div>
-      <div>+/−: Empfindlichkeit ({delta.toFixed(1)} K) · S: Spiegeln ({mirror ? 'an' : 'aus'}) · R: 180° ({rotate ? 'an' : 'aus'})</div>
+      <div>+/−: Empfindlichkeit ({delta.toFixed(1)} K) · S: Spiegeln ({mirror ? 'an' : 'aus'}) · R: Bild um 90° drehen ({(mirror ? (4 - turn) % 4 : turn) * 90}°)</div>
       <div>1/2: Spielerzahl erzwingen ({forcePlayers ?? 'auto'}) · M: Ton ({muted ? 'aus' : 'an'}) · V: Sprachansage ({sound.voice ? 'an' : 'aus'})</div>
       <div>Hintergrund: {analyzer.hasBackground ? 'gelernt' : 'nicht gelernt (Szenenmittel)'}</div>
     </div>
   {:else}
     <div class="hint-keys">H: Hilfe</div>
+  {/if}
+  {#if phase === 'menu' || phase === 'calibrate'}
+    <button class="turn" tabindex="-1" onpointerdown={(e) => (e.stopPropagation(), sound.unlock())} onclick={(e) => (turnImage(), e.currentTarget.blur())} title="Bild um 90° drehen (Taste R)">↻ 90°</button>
   {/if}
 </div>
 
@@ -610,8 +636,26 @@
     inset: 0;
     background: #000;
     color: #fff;
-    font-family: 'Nunito Variable', 'Nunito', 'Noto Color Emoji', system-ui, sans-serif;
+    font-family: 'Nunito Variable', 'Nunito', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Spiel-Emoji', system-ui, sans-serif;
     user-select: none;
+  }
+  .stage.pointer {
+    cursor: default;
+  }
+  .turn {
+    position: absolute;
+    right: 1vw;
+    bottom: calc(1vh + 34px);
+    z-index: 5;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.45);
+    color: rgba(255, 255, 255, 0.75);
+    font: inherit;
+    font-size: 16px;
+    cursor: pointer;
   }
   canvas {
     position: absolute;
@@ -650,7 +694,7 @@
   .hot span {
     position: relative;
     font-weight: 900;
-    font-size: clamp(14px, 1.7vw, 30px);
+    font-size: clamp(10px, calc(var(--cell) * 1.45), 30px);
     line-height: 1.1;
     padding: 4px;
     color: #fff;

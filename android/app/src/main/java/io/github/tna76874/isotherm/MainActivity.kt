@@ -141,6 +141,7 @@ class MainActivity : Activity() {
                     val pick = Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                     return try {
                         @Suppress("DEPRECATION")
                         startActivityForResult(pick, REQUEST_FILE)
@@ -217,8 +218,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_FILE) {
-            val uri = data?.data
-            pendingFiles?.onReceiveValue(if (resultCode == RESULT_OK && uri != null) arrayOf(uri) else null)
+            // Several files come as clip data (parts of an export), one as data.
+            val clip = data?.clipData
+            val uris = if (clip != null) List(clip.itemCount) { clip.getItemAt(it).uri } else listOfNotNull(data?.data)
+            pendingFiles?.onReceiveValue(if (resultCode == RESULT_OK && uris.isNotEmpty()) uris.toTypedArray() else null)
             pendingFiles = null
         }
     }
@@ -404,18 +407,47 @@ class MainActivity : Activity() {
             }
         }
 
+        /**
+         * Downloads files of the built-in server one after another: [list] is a
+         * JSON array of {url, name}. Stops at the first that fails.
+         */
         @JavascriptInterface
-        fun download(url: String, name: String) {
-            if (!url.startsWith("http://127.0.0.1:")) return
-            toast("Lade $name …")
+        fun download(list: String) {
+            val files = org.json.JSONArray(list).let { a -> List(a.length()) { a.getJSONObject(it) } }
+                .map { it.getString("url") to it.getString("name") }
+            if (files.isEmpty() || files.any { !it.first.startsWith("http://127.0.0.1:") }) return
+            toast(if (files.size == 1) "Lade ${files[0].second} …" else "Lade ${files.size} Teile …")
             thread {
+                var current = ""
                 val result = runCatching {
-                    val conn = URL(url).openConnection() as HttpURLConnection
-                    conn.inputStream.use { input: InputStream ->
-                        store(name, conn.contentType ?: "application/octet-stream") { out -> input.copyTo(out, 1 shl 16) }
+                    for ((url, name) in files) {
+                        current = name
+                        val conn = URL(url).openConnection() as HttpURLConnection
+                        if (conn.responseCode != 200) {
+                            val text = conn.errorStream?.use { it.readBytes().decodeToString() } ?: ""
+                            error(runCatching { org.json.JSONObject(text).getString("error") }.getOrDefault("HTTP ${conn.responseCode}"))
+                        }
+                        val size = conn.contentLengthLong
+                        conn.inputStream.use { input: InputStream ->
+                            store(name, conn.contentType ?: "application/octet-stream") { out ->
+                                val n = input.copyTo(out, 1 shl 16)
+                                if (size >= 0 && n != size) error("abgebrochen")
+                            }
+                        }
                     }
                 }
-                toast(result.fold({ "Gespeichert in Downloads: $name" }, { "Download fehlgeschlagen: ${it.message}" }))
+                val what = if (files.size == 1) files[0].second else "${files.size} Teile"
+                toast(result.fold({ "Gespeichert in Downloads/Isotherm: $what" }, { "Download fehlgeschlagen ($current): ${it.message}" }))
+            }
+        }
+
+        /** Opens a web page in the browser (logging in to the Nextcloud). */
+        @JavascriptInterface
+        fun openUrl(url: String) {
+            if (!url.startsWith("https://")) return
+            main.post {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    .onFailure { toast("Kein Browser gefunden") }
             }
         }
     }
@@ -426,13 +458,27 @@ class MainActivity : Activity() {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Isotherm")
+                put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("MediaStore")
-            contentResolver.openOutputStream(uri)!!.use(write)
+            try {
+                contentResolver.openOutputStream(uri)!!.use(write)
+                contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            } catch (e: Throwable) {
+                // No half files that look finished.
+                runCatching { contentResolver.delete(uri, null, null) }
+                throw e
+            }
         } else {
             val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Isotherm").apply { mkdirs() }
-            File(dir, name).outputStream().use(write)
+            val file = File(dir, name)
+            try {
+                file.outputStream().use(write)
+            } catch (e: Throwable) {
+                file.delete()
+                throw e
+            }
         }
     }
 

@@ -265,6 +265,7 @@ flatpak: $(WEB_STAMP) $(GAME_STAMP) ## Flatpak bauen und für diesen Benutzer in
 
 .PHONY: windows-check
 windows-check: ## Prüfen, ob der Windows-Build kompiliert (ohne Windows)
+	$(call need,x86_64-w64-mingw32-gcc,Paket 'gcc-mingw-w64-x86-64' installieren.)
 	rustup target add x86_64-pc-windows-gnu
 	cargo check --target x86_64-pc-windows-gnu -p isotherm-server --features window
 

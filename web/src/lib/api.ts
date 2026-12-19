@@ -1,5 +1,5 @@
 import type { Orient } from './orient'
-import { saveUrl } from './save'
+import { partName, saveUrls } from './save'
 export interface CameraStatus {
   connected: boolean
   device: string | null
@@ -41,6 +41,12 @@ export interface Status {
   correction: CorrectionStatus
   recording: RecordingStatus | null
   disk: { free: number; total: number } | null
+  storage?: {
+    /** The running measurement can go on for this long (s), null: unknown. */
+    remaining_s: number | null
+    /** The server had to end the last measurement. */
+    stopped: { id: string; time_ms: number; reason: string } | null
+  }
 }
 
 export interface SessionMeta {
@@ -113,7 +119,7 @@ export interface Marker {
   duration_ms?: number
 }
 
-export const importSession = (file: File, onProgress: (fraction: number) => void) => store.importSession(file, onProgress)
+export const importSession = (file: Blob, onProgress: (fraction: number) => void) => store.importSession(file, onProgress)
 
 export interface CalibrationReport {
   frames: number
@@ -139,7 +145,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
  * Uploads a measurement archive (.tar from "Rohdaten"); XHR for the progress.
  * Resolves with the new session id.
  */
-function httpImport(file: File, onProgress: (fraction: number) => void): Promise<string> {
+function httpImport(file: Blob, onProgress: (fraction: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest()
     x.open('POST', '/api/sessions/import')
@@ -183,9 +189,11 @@ export interface Store {
   putAnalysis(id: string, data: unknown): Promise<unknown>
   /** Frame packet (protocol.ts), or null. */
   frame(id: string, index: number, raw?: boolean): Promise<ArrayBuffer | null>
-  /** Saves the raw data (.tar) on the device. */
-  download(id: string): Promise<void>
-  importSession(file: File, onProgress: (fraction: number) => void): Promise<string>
+  /** Size of the raw data as .tar, and how many parts of `size` bytes it makes (null: one file). */
+  archive(id: string, size: number | null): Promise<{ bytes: number; parts: number; tag: string }>
+  /** Saves the raw data on the device: these parts (from 1). `tag`: from archive(). */
+  download(id: string, size: number | null, parts: number[], tag: string): Promise<void>
+  importSession(file: Blob, onProgress: (fraction: number) => void): Promise<string>
   /** Text of a media file, or null when the session has none. */
   mediaText(id: string, name: string): Promise<string | null>
   /** Bytes off..off+len of a media file. */
@@ -215,8 +223,13 @@ const serverStore: Store = {
     const r = await fetch(`/api/sessions/${sid(id)}/frames/${index}${raw ? '?raw=1' : ''}`)
     return r.ok ? r.arrayBuffer() : null
   },
-  async download(id) {
-    saveUrl(`/api/sessions/${sid(id)}/download`, `isotherm-${id}.tar`)
+  archive: (id, size) => call('GET', `/api/sessions/${sid(id)}/archive${size ? `?size=${size}` : ''}`),
+  async download(id, size, parts, tag) {
+    const base = `/api/sessions/${sid(id)}/download`
+    if (!size) return saveUrls([{ url: base, name: partName(id, null) }])
+    // Asked for once more: a broken answer would only be seen in the file.
+    if ((await this.archive(id, size)).tag !== tag) throw new Error('Die Messung wurde inzwischen geändert. Bitte alle Teile noch einmal laden.')
+    await saveUrls(parts.map((n) => ({ url: `${base}?size=${size}&part=${n}&tag=${tag}`, name: partName(id, n) })))
   },
   importSession: httpImport,
   async mediaText(id, name) {
@@ -272,6 +285,5 @@ export const api = {
   analysis: (id: string) => store.analysis(id),
   putAnalysis: (id: string, data: unknown) => store.putAnalysis(id, data),
   frame: (id: string, index: number, raw = false) => store.frame(id, index, raw),
-  download: (id: string) => store.download(id),
   session: (id: string) => store.session(id),
 }

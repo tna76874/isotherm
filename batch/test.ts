@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { buildTar } from '../web/src/lib/tar.ts'
 import { parseCsv } from './files.ts'
 
 const tool = path.join(import.meta.dirname, 'nachbereiten.ts')
@@ -47,6 +48,29 @@ test('transcribed sound is deleted, summary and tables are written, a second run
     assert.ok(readme.includes('`summary.md`') && !readme.includes('Not processed') && !readme.includes('voice-') && readme.includes('## frames.csv'))
     assert.match(fs.readFileSync(path.join(root, 'overview.md'), 'utf8'), /\[Küche, oben\]\(sub\/a\/summary\.md\)/)
     assert.match(run(root), /sub\/a: .*war schon fertig/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('an export in parts is unpacked; one with a missing part is not, and does not stop the others', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'isotherm-'))
+  try {
+    const src = path.join(root, 'src')
+    measurement(src, 'Der Herd ist heiß.')
+    const files = fs.readdirSync(src).map((name) => ({ name, blob: new Blob([fs.readFileSync(path.join(src, name))]) }))
+    const work = path.join(root, 'work')
+    fs.mkdirSync(work)
+    for (const id of ['m1', 'm2']) {
+      const tar = Buffer.from(await buildTar(id, files).arrayBuffer())
+      for (let n = 0; n * 700 < tar.length; n++) {
+        if (id === 'm2' && n === 2) continue
+        fs.writeFileSync(path.join(work, `isotherm-${id}.tar.${String(n + 1).padStart(3, '0')}`), tar.subarray(n * 700, (n + 1) * 700))
+      }
+    }
+    run(work, '--ton-behalten')
+    for (const f of files) if (f.name !== 'README.md' && f.name !== 'frames.csv') assert.deepEqual(fs.readFileSync(path.join(work, 'm1', f.name)), fs.readFileSync(path.join(src, f.name)), f.name)
+    assert.ok(!fs.existsSync(path.join(work, 'm2')) && !fs.existsSync(path.join(work, 'm2.entpacken')))
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

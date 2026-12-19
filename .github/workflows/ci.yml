@@ -33,7 +33,13 @@ jobs:
       - name: Rust tests
         run: cargo test --workspace --features isotherm-server/embed
       - name: Android library compiles
-        run: cargo check --release --target aarch64-linux-android -p isotherm-android
+        run: |
+          # A part of it (ring) is C: needs the compiler of the NDK.
+          ndk="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$ndk" ]; then ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo check --release --target aarch64-linux-android -p isotherm-android
       - name: Web viewer (WebAssembly)
         run: |
           rustup target add wasm32-unknown-unknown
@@ -42,6 +48,7 @@ jobs:
           npm --prefix web run build:viewer
       - name: Windows build compiles (camera, own window)
         run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
           rustup target add x86_64-pc-windows-gnu
           cargo check --target x86_64-pc-windows-gnu -p isotherm-server --features window
 

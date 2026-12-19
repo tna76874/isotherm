@@ -490,6 +490,29 @@
     poll()
   }
 
+  // The server ends a measurement itself before the disk is full: sound,
+  // pictures and sensors of this page have to end with it.
+  const ended = $derived(status?.storage?.stopped ?? null)
+  let lastRecording: string | null = null
+  $effect(() => {
+    const id = recording?.id ?? null
+    const s = ended
+    untrack(() => {
+      if (!id && s && lastRecording === s.id && !isClient()) {
+        lastStopped = s.id
+        stopVoice()
+        flushCamrec()
+        stopMotion()
+      }
+      lastRecording = id
+    })
+  })
+  /** Seconds until the disk is full, when that is soon. */
+  const spaceLeft = $derived.by(() => {
+    const s = recording && status?.storage?.remaining_s
+    return typeof s === 'number' && s < 3600 ? s : null
+  })
+
   async function addMarker(kind: string, label: string, note = '') {
     if (!recording || command('marker', kind, label, note)) return
     try {
@@ -720,6 +743,7 @@
         {:else}
           <div class="running">
             <span class="rec"><i></i> {fmtDuration(now - recording.started_ms)}</span>
+            {#if spaceLeft !== null}<span class="warn-text">Speicher reicht noch etwa {Math.max(1, Math.floor(spaceLeft / 60))} min</span>{/if}
             {#if voice.active}<span class="hint">🎙 Ton läuft – einfach dazu sprechen</span>{/if}
           </div>
           <div class="actions">
@@ -729,6 +753,7 @@
           </div>
           {#if markers.length}<p class="hint">Zuletzt: {markers[0].label} um {fmtTime(markers[0].time_ms)}</p>{/if}
         {/if}
+        {#if ended && !recording}<p class="warn-text">{ended.reason}</p>{/if}
         {#if sessionError}<CopyError text={sessionError} context="Messung" />{/if}
         {#if recording?.error}<CopyError text={recording.error} context="Aufnahme" />{/if}
         {#if phoneError}<CopyError text={phoneError} context="Messung" />{/if}
@@ -800,7 +825,9 @@
           {#if camrec.error}<CopyError text={camrec.error} context="Kamerabild" />{/if}
           {#if motion.error}<CopyError text={motion.error} context="Sensoren" />{/if}
           {#if status?.disk}
-            <div class="kv"><span>Frei</span><b>{fmtBytes(status.disk.free)}</b></div>
+            <div class="kv" class:warn={spaceLeft !== null}>
+              <span>Frei</span><b>{fmtBytes(status.disk.free)}{status.storage?.remaining_s != null ? ` · reicht noch ${fmtDuration(status.storage.remaining_s * 1000)}` : ''}</b>
+            </div>
           {/if}
           {#if recording.dropped > 0}
             <div class="kv warn"><span>Verworfen</span><b>{recording.dropped}</b></div>
@@ -835,6 +862,7 @@
           </ul>
         {/if}
       {/if}
+      {#if ended && !recording}<p class="warn-text">{ended.reason}</p>{/if}
       {#if sessionError || phoneError}<CopyError text={sessionError || phoneError} context="Messung" />{/if}
     </Section>
 

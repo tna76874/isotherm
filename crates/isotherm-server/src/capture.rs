@@ -92,6 +92,7 @@ pub struct Shared {
     pub pipeline: Arc<Mutex<Pipeline>>,
     pub data_dir: PathBuf,
     pub analysis: Arc<crate::analysis::Cache>,
+    pub storage: Arc<Mutex<crate::storage::Storage>>,
 }
 
 impl Shared {
@@ -103,6 +104,7 @@ impl Shared {
             pipeline: Arc::new(Mutex::new(Pipeline::new(&data_dir))),
             data_dir,
             analysis: Arc::default(),
+            storage: Arc::default(),
         }
     }
 

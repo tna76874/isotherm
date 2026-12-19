@@ -5,7 +5,9 @@ declare global {
   interface Window {
     IsothermAndroid?: {
       saveFile(name: string, mime: string, base64: string): void
-      download(url: string, name: string): void
+      /** JSON array of {url, name}: one after another. */
+      download(list: string): void
+      openUrl(url: string): void
       openPermissions?(): void
       permissions?(): string
       copyText?(label: string, text: string): void
@@ -39,17 +41,30 @@ export async function saveBlob(name: string, blob: Blob) {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
 }
 
-/** Downloads a server URL (large files: streamed, not held in memory). */
-export function saveUrl(url: string, name: string) {
+/** File name of a measurement's raw data, or of one part of it. */
+export const partName = (id: string, part: number | null) => `isotherm-${id}.tar${part ? `.${String(part).padStart(3, '0')}` : ''}`
+
+/** Downloads from the server (large files: streamed, not held in memory). */
+export async function saveUrls(files: { url: string; name: string }[]) {
   const bridge = window.IsothermAndroid
-  if (bridge) return bridge.download(new URL(url, location.href).href, name)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
+  if (bridge) return bridge.download(JSON.stringify(files.map((f) => ({ ...f, url: new URL(f.url, location.href).href }))))
+  for (const [i, f] of files.entries()) {
+    // Started at once, browsers drop some.
+    if (i) await new Promise((r) => setTimeout(r, 800))
+    const a = document.createElement('a')
+    a.href = f.url
+    a.download = f.name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  }
+}
+
+/** Opens another web site, in the browser also from within the app. */
+export function openExternal(url: string) {
+  if (window.IsothermAndroid?.openUrl) window.IsothermAndroid.openUrl(url)
+  else window.open(url, '_blank', 'noopener')
 }

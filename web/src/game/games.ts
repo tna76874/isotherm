@@ -296,7 +296,7 @@ export function poses(): MiniGame {
         // Match meter
         const pct = Math.round(iou[k] * 100)
         const x = ((p.zone.x0 + p.zone.x1) / 2) * cell
-        g.font = `800 ${cell * 3}px system-ui, sans-serif`
+        g.font = `800 ${cell * 3}px system-ui, 'Spiel-Emoji', sans-serif`
         g.textAlign = 'center'
         g.fillStyle = '#fff'
         g.strokeStyle = '#000'
@@ -472,7 +472,7 @@ export function bigSmall(): MiniGame {
       c.players.forEach((p, k) => {
         const ratio = (v.zones[k]?.cells ?? 0) / Math.max(1, ref[k])
         const x = ((p.zone.x0 + p.zone.x1) / 2) * cell
-        g.font = `800 ${cell * 3}px system-ui, sans-serif`
+        g.font = `800 ${cell * 3}px system-ui, 'Spiel-Emoji', sans-serif`
         g.textAlign = 'center'
         g.lineWidth = cell * 0.4
         g.strokeStyle = '#000'
@@ -575,7 +575,7 @@ export function hotHands(): MiniGame {
         g.setLineDash([cell, cell * 0.6])
         g.strokeRect(b.x0 * cell, b.y0 * cell, (b.x1 - b.x0) * cell, (b.y1 - b.y0) * cell)
         g.setLineDash([])
-        g.font = `800 ${cell * 2.6}px system-ui, sans-serif`
+        g.font = `800 ${cell * 2.6}px system-ui, 'Spiel-Emoji', sans-serif`
         g.textAlign = 'center'
         g.lineWidth = cell * 0.4
         g.strokeStyle = '#000'

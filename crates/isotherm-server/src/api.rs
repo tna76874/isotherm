@@ -13,7 +13,9 @@ use serde_json::json;
 
 use crate::analysis::{self, TrackReq};
 use crate::capture::{now_ms, Shared};
+use crate::archive::{Archive, MAX_PARTS, MIN_PART};
 use crate::session::{self, local_time, Marker, Recorder};
+use crate::storage::{disk_space, reserve};
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -65,37 +67,11 @@ pub fn routes() -> Router<Shared> {
             "/api/sessions/{id}/analysis",
             get(get_analysis).put(put_analysis),
         )
+        .route("/api/sessions/{id}/archive", get(archive_info))
         .route("/api/sessions/{id}/download", get(download_session))
 }
 
-/// Free and total bytes on the file system holding `path`.
-#[cfg(windows)]
-fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let dir = if path.exists() { path.to_path_buf() } else { std::path::PathBuf::from(".") };
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-    let (mut free, mut total) = (0u64, 0u64);
-    unsafe {
-        GetDiskFreeSpaceExW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut free), Some(&mut total), None).ok()?;
-    }
-    Some((free, total))
-}
-
-/// Free and total bytes on the file system holding `path`.
-#[cfg(unix)]
-fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    let bs = st.f_frsize as u64;
-    Some((st.f_bavail as u64 * bs, st.f_blocks as u64 * bs))
-}
-
-fn recording_id(s: &Shared) -> Option<String> {
+pub(crate) fn recording_id(s: &Shared) -> Option<String> {
     s.pipeline
         .lock()
         .unwrap()
@@ -104,7 +80,7 @@ fn recording_id(s: &Shared) -> Option<String> {
         .map(|r| r.meta.id.clone())
 }
 
-fn err(code: StatusCode, msg: impl ToString) -> Response {
+pub(crate) fn err(code: StatusCode, msg: impl ToString) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
@@ -132,9 +108,10 @@ async fn status(State(s): State<Shared>) -> Json<serde_json::Value> {
         })
     });
     drop(p);
+    let storage = s.storage.lock().unwrap().clone();
     let disk = disk_space(&s.data_dir).map(|(free, total)| json!({ "free": free, "total": total }));
     Json(
-        json!({ "camera": camera, "correction": correction, "recording": recording, "disk": disk }),
+        json!({ "camera": camera, "correction": correction, "recording": recording, "disk": disk, "storage": storage }),
     )
 }
 
@@ -211,6 +188,10 @@ struct StartReq {
 
 async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Response {
     let camera = s.camera();
+    // Enough that it does not end again at once.
+    if disk_space(&s.data_dir).is_some_and(|(free, total)| free < reserve(total) * 6 / 5) {
+        return err(StatusCode::INSUFFICIENT_STORAGE, "Der Speicher ist fast voll. Bitte erst Platz schaffen, z. B. alte Messungen löschen.");
+    }
     let mut p = s.pipeline.lock().unwrap();
     if p.recorder.is_some() {
         return err(StatusCode::CONFLICT, "a session is already recording");
@@ -239,6 +220,7 @@ async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Re
             }
             let meta = rec.meta.clone();
             p.recorder = Some(rec);
+            s.storage.lock().unwrap().stopped = None;
             Json(meta).into_response()
         }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -653,8 +635,15 @@ impl std::io::Read for BodyReader {
 }
 
 /// Imports a measurement archive (.tar from "Rohdaten"), e.g. from the phone onto the PC.
-async fn import_session(State(s): State<Shared>, body: axum::body::Body) -> Response {
+async fn import_session(State(s): State<Shared>, headers: axum::http::HeaderMap, body: axum::body::Body) -> Response {
     use tokio_stream::StreamExt;
+    let size = headers.get(axum::http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if let (Some(size), Some((free, _))) = (size, disk_space(&s.data_dir)) {
+        if size > free {
+            let text = format!("Zu wenig Speicher frei: gebraucht werden {:.1} GB, frei sind {:.1} GB", size as f64 / 1e9, free as f64 / 1e9);
+            return err(StatusCode::INSUFFICIENT_STORAGE, text);
+        }
+    }
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let data = s.data_dir.clone();
     let job = tokio::task::spawn_blocking(move || {
@@ -793,6 +782,10 @@ async fn put_analysis(
     if bytes.len() > 1 << 20 {
         return err(StatusCode::PAYLOAD_TOO_LARGE, "analysis too large");
     }
+    // Nothing new: the file keeps its time, so it is not synchronised again.
+    if std::fs::read(dir.join("analysis.json")).is_ok_and(|b| b == bytes) {
+        return Json(v).into_response();
+    }
     let tmp = dir.join("analysis.json.tmp");
     match std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, dir.join("analysis.json")))
     {
@@ -801,10 +794,63 @@ async fn put_analysis(
     }
 }
 
-/// Streams the session directory as a tar archive.
-async fn download_session(State(s): State<Shared>, Path(id): Path<String>) -> Response {
-    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
-        return err(StatusCode::NOT_FOUND, "no such session");
+#[derive(Deserialize)]
+struct ArchiveQuery {
+    /// Bytes per part; without it the archive is one file.
+    size: Option<u64>,
+    /// Which part, from 1.
+    part: Option<u64>,
+    /// From /archive: refuses parts of an archive that has changed since.
+    tag: Option<String>,
+}
+
+/// Plans the archive of a session, or says why it cannot be had.
+async fn plan(s: &Shared, id: &str, size: Option<u64>) -> Result<Archive, Response> {
+    let Some(dir) = session::session_dir(&s.data_dir, id) else {
+        return Err(err(StatusCode::NOT_FOUND, "no such session"));
+    };
+    if size.is_some() && recording_id(s).as_deref() == Some(id) {
+        return Err(err(StatusCode::CONFLICT, "Die Messung läuft noch. In Teilen geht es erst, wenn sie beendet ist."));
+    }
+    let a = match tokio::task::spawn_blocking(move || Archive::plan(&dir)).await {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => return Err(io_err(e)),
+        Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    };
+    if let Some(size) = size {
+        if size < MIN_PART || a.parts(size) > MAX_PARTS {
+            return Err(err(StatusCode::BAD_REQUEST, "Die Teile sind zu klein gewählt (es wären mehr als 999)"));
+        }
+    }
+    Ok(a)
+}
+
+/// Size, number of parts and tag of the archive.
+async fn archive_info(State(s): State<Shared>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<ArchiveQuery>) -> Response {
+    match plan(&s, &id, q.size).await {
+        Ok(a) => Json(json!({ "bytes": a.len, "parts": q.size.map_or(1, |n| a.parts(n)), "tag": a.tag })).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// Streams the session as a tar archive, or one part of it.
+async fn download_session(State(s): State<Shared>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<ArchiveQuery>) -> Response {
+    let a = match plan(&s, &id, q.size).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if q.tag.is_some_and(|t| t != a.tag) {
+        return err(StatusCode::CONFLICT, "Die Messung wurde inzwischen geändert. Bitte alle Teile noch einmal laden.");
+    }
+    let (from, to, name) = match q.size {
+        None => (0, a.len, format!("isotherm-{id}.tar")),
+        Some(size) => {
+            let part = q.part.unwrap_or(1);
+            if part < 1 || part > a.parts(size) {
+                return err(StatusCode::NOT_FOUND, "no such part");
+            }
+            ((part - 1) * size, (part * size).min(a.len), format!("isotherm-{id}.tar.{part:03}"))
+        }
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
 
@@ -823,24 +869,22 @@ async fn download_session(State(s): State<Shared>, Path(id): Path<String>) -> Re
 
     tokio::task::spawn_blocking(move || {
         let mut w = std::io::BufWriter::with_capacity(256 << 10, ChanWriter(tx.clone()));
-        let res = analysis::write_tar(&dir, &mut w).and_then(|_| std::io::Write::flush(&mut w));
+        let res = a.write(from, to, &mut w).and_then(|_| std::io::Write::flush(&mut w));
         if let Err(e) = res {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                tracing::error!("download: {e}");
+            }
             let _ = tx.blocking_send(Err(e));
         }
     });
-    let body = axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    // With the length announced, a download that breaks off counts as failed.
     (
         [
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/x-tar".to_string(),
-            ),
-            (
-                axum::http::header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"isotherm-{id}.tar\""),
-            ),
+            (axum::http::header::CONTENT_TYPE, "application/x-tar".to_string()),
+            (axum::http::header::CONTENT_LENGTH, (to - from).to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
         ],
-        body,
+        axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)),
     )
         .into_response()
 }

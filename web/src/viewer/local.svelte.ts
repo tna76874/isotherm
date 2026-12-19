@@ -3,8 +3,8 @@
 // device.
 
 import type { Marker, SessionMeta, Store, Timeline, TrackResult } from '../lib/api'
-import { saveBlob } from '../lib/save'
-import { buildTar } from './tar'
+import { partName, saveBlob } from '../lib/save'
+import { buildTar } from '../lib/tar'
 
 export const engineState = $state({
   /** Reading a measurement for the first time (0..1), or null. */
@@ -66,6 +66,11 @@ async function readMeta(id: string): Promise<SessionMeta> {
   return JSON.parse(await f.text())
 }
 
+async function archive(id: string): Promise<Blob> {
+  const list = (await files(id)).filter((f) => f.name !== 'index.bin' && !f.name.endsWith('.tmp'))
+  return buildTar(id, list.sort((a, b) => (a.name < b.name ? -1 : 1)).map((f) => ({ name: f.name, blob: f })))
+}
+
 const urls = new Map<string, string>()
 
 export const localStore: Store = {
@@ -114,9 +119,20 @@ export const localStore: Store = {
     return data
   },
   frame: (id, index, raw = false) => analysing<ArrayBuffer>({ op: 'frame', id, index, raw }).catch(() => null),
-  async download(id) {
-    const list = (await files(id)).filter((f) => f.name !== 'index.bin' && !f.name.endsWith('.tmp'))
-    await saveBlob(`isotherm-${id}.tar`, buildTar(id, list.map((f) => ({ name: f.name, blob: f }))))
+  async archive(id, size) {
+    const bytes = (await archive(id)).size
+    const parts = size ? Math.ceil(bytes / size) : 1
+    if (parts > 999) throw new Error('Die Teile sind zu klein gewählt (es wären mehr als 999)')
+    return { bytes, parts, tag: '' }
+  },
+  async download(id, size, parts) {
+    const tar = await archive(id)
+    if (!size) return saveBlob(partName(id, null), tar)
+    for (const n of parts) {
+      await saveBlob(partName(id, n), tar.slice((n - 1) * size, n * size))
+      // One after another, or the browser drops some.
+      if (parts.length > 1) await new Promise((r) => setTimeout(r, 800))
+    }
   },
   importSession: (file, onProgress) => ask<string>({ op: 'import', file }, onProgress),
   async mediaText(id, name) {

@@ -60,7 +60,8 @@
     </div>
   {:else}
     <div class="notice" class:hide-phone={!!id}>
-      Messungen (<b>.tar</b> aus „⤓ Rohdaten“ der Isotherm-App) mit <b>⤒ Messung importieren</b> laden. Sie bleiben nur in diesem
+      Messungen (<b>.tar</b> aus „⤓ Rohdaten“ der Isotherm-App) oder Messungsordner aus der
+      Nextcloud mit <b>⤒ Messung importieren</b> laden. Sie bleiben nur in diesem
       Browser auf diesem Gerät, es wird nichts hochgeladen.
     </div>
     <Analysis sessionId={id} onselect={(s) => (location.hash = s ? `#/${encodeURIComponent(s)}` : '#/')} />
