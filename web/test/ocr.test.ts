@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dhash, hamming, maybeText, mergeTexts, plausible, sharpness, similar, textBlocks } from '../src/lib/ocrscan.ts'
+import { dhash, hamming, mergeTexts, plausible, sharpness, similar } from '../src/lib/ocrscan.ts'
 
 const W = 320, H = 240
 function picture(draw: (x: number, y: number) => number) {
@@ -23,17 +23,6 @@ test('a picture of the same card with text is another scene, a small shake is no
   assert.ok(hamming(a, b) > 28, `text ${hamming(a, b)}`)
 })
 
-test('text check: lines of strokes yes, a plain card or noise-free gradient no', () => {
-  assert.ok(textBlocks(card(true), W, H) >= 4)
-  assert.equal(textBlocks(card(false), W, H), 0)
-  assert.equal(textBlocks(picture((x) => x * 0.7), W, H), 0)
-  // Large letters: the same lines of strokes twice as big are found at half size.
-  const big = new Float32Array(4 * W * H), small = card(true)
-  for (let y = 0; y < 2 * H; y++) for (let x = 0; x < 2 * W; x++) big[y * 2 * W + x] = small[(y >> 1) * W + (x >> 1)]
-  assert.ok(maybeText(big, 2 * W, 2 * H))
-  assert.ok(!maybeText(card(false), W, H))
-})
-
 test('sharper picture has the higher score', () => {
   const sharp = card(true)
   const blur = new Float32Array(sharp.length)
@@ -44,6 +33,7 @@ test('sharper picture has the higher score', () => {
 test('lines: implausible ones dropped, the same text merged across pictures', () => {
   assert.ok(plausible('Baujahr 2014', 90))
   assert.ok(!plausible('Baujahr 2014', 40))
+  assert.ok(plausible('3a', 97) && !plausible('es', 85))
   assert.ok(!plausible('|/ ~ ;', 95))
   assert.ok(similar('nennleistung 26 kw', 'nennleistung 26 kv') > 0.85)
   const t = mergeTexts([

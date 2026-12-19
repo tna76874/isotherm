@@ -44,6 +44,8 @@ const TINY = 320
 const BUSY = 3
 const PILED = 10
 const MAX_WAITING = 50
+/** Full-size pictures above 1280 pixels: at most one in this time (ms), to keep files small. */
+const BIG_EVERY = 400
 
 type Lane = 'full' | 'small'
 type Result = { lane: Lane; status: number; stored: boolean; error: string }
@@ -52,6 +54,7 @@ const waiting: Record<Lane, number> = { full: 0, small: 0 }
 const workers: Partial<Record<Lane, Worker>> = {}
 let idle: (() => void)[] = []
 let lastSeq = -1
+let lastBig = 0
 const useWorkers = typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined'
 
 function done(r: Result) {
@@ -100,8 +103,11 @@ export function capture(video: HTMLVideoElement, seq: number, ov: CameraOverlay,
   lastSeq = seq
   const vw = video.videoWidth, vh = video.videoHeight
   const long = Math.max(vw, vh)
-  const lane: Lane = !waiting.full && (long <= SMALL || waiting.small < BUSY) ? 'full' : 'small'
+  const now = Date.now()
+  const big = long <= 1280 || now - lastBig >= BIG_EVERY
+  const lane: Lane = !waiting.full && big && (long <= SMALL || waiting.small < BUSY) ? 'full' : 'small'
   if (waiting[lane] >= MAX_WAITING) return
+  if (lane === 'full') lastBig = now
   const scale = lane === 'full' ? 1 : Math.min(1, (waiting.small >= PILED ? TINY : SMALL) / long)
   const w = Math.round(vw * scale), h = Math.round(vh * scale)
   // cam = A·view + b and view = V·sensor + v  →  cam = (A∘V)·sensor.

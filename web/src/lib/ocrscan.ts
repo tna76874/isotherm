@@ -1,4 +1,4 @@
-// Picture checks for finding text cheaply, and cleaning up what OCR read (ocr.svelte.ts).
+// Telling scenes and sharpness of pictures apart, and cleaning up what OCR read (ocr.svelte.ts).
 
 export interface OcrLine {
   seq: number
@@ -13,7 +13,8 @@ export interface OcrText {
   seqs: number[]
   first_ms: number
 }
-const MIN_LINE_CONF = 65
+/** The recogniser is above 90 nearly always when it is right. */
+const MIN_LINE_CONF = 80
 
 /** Grid of the difference hash: 17×16 area means, left/right comparisons = 256 bits. */
 const HX = 17, HY = 16
@@ -58,50 +59,6 @@ export function sharpness(g: Float32Array, w: number, h: number) {
   return n ? s2 / n - (s / n) ** 2 : 0
 }
 
-/**
- * How much the picture looks like it holds text: blocks of 16×16 pixels with
- * many short high-contrast edges both ways (letter strokes), counted where at
- * least three of them sit side by side (a line of text). Returns the number of
- * such blocks.
- */
-export function textBlocks(g: Float32Array, w: number, h: number): number {
-  const B = 16, T = 25
-  const bw = Math.floor(w / B), bh = Math.floor(h / B)
-  let total = 0
-  for (let by = 0; by < bh; by++) {
-    let run = 0
-    for (let bx = 0; bx <= bw; bx++) {
-      let like = false
-      if (bx < bw) {
-        let edges = 0, vert = 0, trans = 0
-        for (let y = by * B; y < by * B + B; y++) {
-          let prev = 0
-          for (let x = bx * B; x < bx * B + B; x++) {
-            const i = y * w + x
-            const gx = x + 1 < w ? g[i + 1] - g[i] : 0
-            const gy = y + 1 < h ? g[i + w] - g[i] : 0
-            if (Math.abs(gy) > T) vert++
-            if (Math.abs(gx) > T) {
-              edges++
-              const sign = gx > 0 ? 1 : -1
-              if (prev && sign !== prev) trans++
-              prev = sign
-            }
-          }
-        }
-        const d = edges / (B * B)
-        like = d > 0.06 && d < 0.45 && trans / B >= 1.5 && vert / (B * B) > 0.03
-      }
-      if (like) run++
-      else {
-        if (run >= 3) total += run
-        run = 0
-      }
-    }
-  }
-  return total
-}
-
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim()
 
 /** Similarity 0..1 (Levenshtein). */
@@ -121,7 +78,8 @@ export function similar(a: string, b: string) {
 export function plausible(text: string, conf: number) {
   const t = text.trim()
   const alnum = (t.match(/[\p{L}\p{N}]/gu) ?? []).length
-  return conf >= MIN_LINE_CONF && alnum >= 3 && alnum / t.length >= 0.5
+  // Two characters ("3a", "26") only when quite sure.
+  return conf >= (alnum < 3 ? 93 : MIN_LINE_CONF) && alnum >= 2 && alnum / t.length >= 0.5
 }
 
 /** Same text on many pictures: once, with all frames it was seen on. */
@@ -136,23 +94,4 @@ export function mergeTexts(lines: OcrLine[]): OcrText[] {
     } else out.push({ key, text: l.text, conf: l.conf, seqs: [l.seq], first_ms: l.time_ms })
   }
   return out.map(({ key: _, ...t }) => t)
-}
-
-
-/** Half size (2×2 means). */
-function half(g: Float32Array, w: number, h: number) {
-  const W = w >> 1, H = h >> 1, out = new Float32Array(W * H)
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const i = 2 * y * w + 2 * x
-      out[y * W + x] = (g[i] + g[i + 1] + g[i + w] + g[i + w + 1]) / 4
-    }
-  return { g: out, w: W, h: H }
-}
-
-/** Text check at two scales: small print at full size, large letters at half size. */
-export function maybeText(g: Float32Array, w: number, h: number) {
-  if (textBlocks(g, w, h) >= 4) return true
-  const s = half(g, w, h)
-  return textBlocks(s.g, s.w, s.h) >= 4
 }

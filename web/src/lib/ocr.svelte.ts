@@ -6,12 +6,12 @@
 //  1. every picture (long measurements: a sample of at most SAMPLE) small:
 //     a fingerprint (difference hash) and how sharp it is;
 //  2. pictures with nearly the same fingerprint form a scene (at most 5 s);
-//     per scene only the sharpest one counts (full size preferred);
-//  3. a quick check for text: rows of small high-contrast edge blocks, as
-//     lines of letters make them (at two scales, for small and large
-//     print); scenes without are skipped;
-//  4. only those go through Tesseract (German and English); uncertain lines
-//     are dropped and the same text on many pictures is kept once.
+//  2. pictures with nearly the same fingerprint form a scene (at most 5 s);
+//     per scene the two sharpest count (full size preferred): what one shows
+//     blurred or with a reflection, the other often shows well;
+//  3. those go through PP-OCRv5 (ppocr.worker.ts), which finds text in photos
+//     also when it is slanted, small or dark; uncertain lines are dropped and
+//     the same text on many pictures is kept once, as read best.
 //
 // ocr.json:
 //   { engine, lang, created, pictures, scenes, read, lines: [{ seq, time_ms,
@@ -20,7 +20,8 @@
 
 import { store } from './api'
 import type { CameraPic } from './camrec.svelte'
-import { dhash, hamming, maybeText, mergeTexts, plausible, sharpness, type OcrLine, type OcrText } from './ocrscan'
+import type { PpocrMsg, ReadLine } from './ppocr.worker'
+import { dhash, hamming, mergeTexts, plausible, sharpness, type OcrLine, type OcrText } from './ocrscan'
 export type { OcrLine, OcrText }
 
 export interface OcrResult {
@@ -52,7 +53,9 @@ const SCENE_BITS = 28
 /** A scene is cut after this long anyway (slow pans, a sign coming closer). */
 const SCENE_MS = 5000
 /** Pictures read at most. */
-const MAX_READ = 300
+const MAX_READ = 400
+/** Two pictures of a scene at least this far apart (ms). */
+const APART_MS = 400
 
 /** Grey pixels of a picture with its long side at `long`. */
 async function grayOf(id: string, p: CameraPic, long: number) {
@@ -70,6 +73,34 @@ async function grayOf(id: string, p: CameraPic, long: number) {
   return { g, w, h }
 }
 
+/** One reader with its own copy of the networks. */
+function reader(onload: (part: number) => void) {
+  const w = new Worker(new URL('./ppocr.worker.ts', import.meta.url), { type: 'module' })
+  let n = 0
+  let fail: ((e: Error) => void) | null = null
+  const ask = (image: ImageBitmap | null) =>
+    new Promise<ReadLine[]>((ok, no) => {
+      const id = ++n
+      fail = no
+      w.onerror = (e) => no(new Error(e.message || 'Texterkennung nicht gestartet'))
+      w.onmessage = (e: MessageEvent<PpocrMsg>) => {
+        const m = e.data
+        if (m.id !== id) return
+        if ('lines' in m) ok(m.lines)
+        else if ('error' in m) no(new Error(m.error))
+        else onload(m.loaded / m.total)
+      }
+      w.postMessage({ id, image }, image ? [image] : [])
+    })
+  return {
+    ask,
+    close: () => {
+      w.terminate()
+      fail?.(new Error('abgebrochen'))
+    },
+  }
+}
+
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 export async function ocrSession(id: string, index: Map<number, CameraPic>): Promise<OcrResult | null> {
@@ -78,7 +109,7 @@ export async function ocrSession(id: string, index: Map<number, CameraPic>): Pro
   ocr.cancel = false
   ocr.error = ''
   ocr.progress = 0
-  let worker: import('tesseract.js').Worker | null = null
+  const readers: ReturnType<typeof reader>[] = []
   try {
     // Own pictures only (a frame that refers to a neighbour's shows the same).
     const pics = [...index.values()].filter((p) => !p.dt_ms).sort((a, b) => a.seq - b.seq)
@@ -100,54 +131,54 @@ export async function ocrSession(id: string, index: Map<number, CameraPic>): Pro
         await tick()
       }
     }
-    // Per scene the sharpest picture; full size if nearly as sharp.
-    const best = scenes.map((sc) => {
-      const top = sc.members.reduce((a, b) => (b.sharp > a.sharp ? b : a))
-      const fullOnes = sc.members.filter((m) => m.p.width * m.p.height >= full)
+    // Per scene the sharpest picture (full size if nearly as sharp), then a second one.
+    const pick = (m: Seen[]) => {
+      const top = m.reduce((a, b) => (b.sharp > a.sharp ? b : a))
+      const fullOnes = m.filter((x) => x.p.width * x.p.height >= full)
       const f = fullOnes.length ? fullOnes.reduce((a, b) => (b.sharp > a.sharp ? b : a)) : null
-      return f && f.sharp >= top.sharp * 0.7 ? f.p : top.p
-    })
-    // Quick check for text.
-    const candidates: CameraPic[] = []
-    for (const [i, p] of best.entries()) {
-      if (ocr.cancel) return null
-      const { g, w, h } = await grayOf(id, p, 640)
-      if (maybeText(g, w, h)) candidates.push(p)
-      ocr.status = `Nach Schrift suchen: Szene ${i + 1} von ${best.length} …`
-      ocr.progress = 0.3 + (0.2 * (i + 1)) / best.length
-      await tick()
+      return f && f.sharp >= top.sharp * 0.7 ? f : top
     }
-    const toRead = candidates.slice(0, MAX_READ)
+    const first: CameraPic[] = [], second: CameraPic[] = []
+    for (const sc of scenes) {
+      const one = pick(sc.members)
+      first.push(one.p)
+      const rest = sc.members.filter((m) => Math.abs(m.p.time_ms - one.p.time_ms) >= APART_MS)
+      if (rest.length) second.push(pick(rest).p)
+    }
+    /** At most n of them, evenly over the measurement. */
+    const spread = (a: CameraPic[], n: number) => (a.length <= n ? a : Array.from({ length: Math.max(0, n) }, (_, i) => a[Math.floor((i * a.length) / n)]))
+    const one = spread(first, MAX_READ)
+    const toRead = [...one, ...spread(second, MAX_READ - one.length)].sort((a, b) => a.seq - b.seq)
     const lines: OcrLine[] = []
     if (toRead.length) {
-      ocr.status = 'Texterkennung wird geladen (einmalig ≈ 15 MB) …'
-      const { createWorker } = await import('tesseract.js')
-      worker = await createWorker(['deu', 'eng'], 1)
-      for (const [i, p] of toRead.entries()) {
-        if (ocr.cancel) return null
-        ocr.status = `Text lesen: Bild ${i + 1} von ${toRead.length} …`
-        ocr.progress = 0.5 + (0.5 * i) / toRead.length
-        const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
-        const { data } = await worker.recognize(blob, {}, { blocks: true })
-        for (const b of data.blocks ?? [])
-          for (const para of b.paragraphs)
-            for (const l of para.lines) {
-              const text = l.text.replace(/\s+/g, ' ').trim()
-              if (!plausible(text, l.confidence)) continue
-              const r = (v: number, d: number) => Math.round((v / d) * 1e4) / 1e4
-              lines.push({
-                seq: p.seq,
-                time_ms: p.time_ms,
-                text,
-                conf: Math.round(l.confidence),
-                box: [r(l.bbox.x0, p.width), r(l.bbox.y0, p.height), r(l.bbox.x1, p.width), r(l.bbox.y1, p.height)],
-              })
-            }
+      ocr.status = 'Texterkennung wird geladen (einmalig ≈ 13 MB) …'
+      const load = (part: number) => (ocr.status = `Texterkennung wird geladen (einmalig ≈ 13 MB): ${Math.round(part * 100)} % …`)
+      // The first one fetches the models, the second finds them in the browser's storage.
+      readers.push(reader(load))
+      await readers[0].ask(null)
+      if (toRead.length > 3 && (navigator.hardwareConcurrency ?? 1) >= 6) readers.push(reader(() => {}))
+      let next = 0, done = 0
+      const work = async (rd: ReturnType<typeof reader>) => {
+        while (next < toRead.length && !ocr.cancel) {
+          const p = toRead[next++]
+          const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
+          for (const l of await rd.ask(await createImageBitmap(blob))) {
+            const conf = Math.round(l.conf * 100)
+            if (plausible(l.text, conf)) lines.push({ seq: p.seq, time_ms: p.time_ms, text: l.text, conf, box: l.box })
+          }
+          done++
+          ocr.status = `Text lesen: Bild ${done} von ${toRead.length} …`
+          ocr.progress = 0.3 + (0.7 * done) / toRead.length
+        }
       }
+      ocr.status = `Text lesen: ${toRead.length} Bilder …`
+      await Promise.all(readers.map(work))
+      if (ocr.cancel) return null
+      lines.sort((a, b) => a.seq - b.seq)
     }
     const result: OcrResult = {
-      engine: 'tesseract.js',
-      lang: 'deu+eng',
+      engine: 'PP-OCRv5 (PaddleOCR)',
+      lang: 'latin',
       created: new Date().toISOString(),
       pictures: pics.length,
       scenes: scenes.length,
@@ -164,7 +195,7 @@ export async function ocrSession(id: string, index: Map<number, CameraPic>): Pro
     ocr.status = ''
     return null
   } finally {
-    await worker?.terminate().catch(() => {})
+    readers.forEach((x) => x.close())
     if (ocr.cancel) ocr.status = 'Abgebrochen.'
     ocr.busy = false
   }

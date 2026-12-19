@@ -27,6 +27,6 @@
     "@fontsource-variable/nunito": "^5.3.1",
     "@fontsource/noto-color-emoji": "^5.3.4",
     "@huggingface/transformers": "^4.3.2",
-    "tesseract.js": "^7.0.0"
+    "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0"
   }
 }

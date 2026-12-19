@@ -1131,7 +1131,7 @@
                   <button class="primary" onclick={runOcr} disabled={ocr.busy}>{ocr.busy ? 'Läuft …' : ocrResult ? 'Erneut erkennen' : 'Text erkennen'}</button>
                   {#if ocr.busy}<button class="ghost" onclick={() => (ocr.cancel = true)}>Abbrechen</button>{/if}
                 </div>
-                <p class="hint">Sichtet alle Bilder, liest aber nur scharfe Bilder neuer Szenen mit Schrift (Schilder, Typenschilder, Beschriftungen).</p>
+                <p class="hint">Sichtet alle Bilder und liest je Szene die zwei schärfsten: Schilder, Typenschilder, Beschriftungen, auch schräg oder klein.</p>
               {/if}
               {#if ocr.status}<p class="hint">{ocr.status}</p>{/if}
               {#if ocr.busy && ocr.progress !== null}<progress value={ocr.progress}></progress>{/if}

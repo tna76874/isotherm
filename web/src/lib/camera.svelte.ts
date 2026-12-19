@@ -159,8 +159,9 @@ export async function startCamera() {
   try {
     const s = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      // 4:3 like the thermal sensor; the back camera.
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } },
+      // 4:3 like the thermal sensor (16:9 would cut off top and bottom); the
+      // back camera. Enough pixels to read signs and type plates afterwards.
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 }, aspectRatio: { ideal: 4 / 3 } },
     })
     if (run !== cameraRun) {
       s.getTracks().forEach((t) => t.stop())

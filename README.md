@@ -570,14 +570,13 @@ hochgeladen.
   Löschen geht auch jederzeit von Hand, mit oder ohne Transkript: **🗑** hier
   (alle) oder bei der einzelnen Markierung.
 - **Text in den Kamerabildern erkennen** (Schilder, Typenschilder,
-  Beschriftungen): Tesseract (Deutsch und Englisch) über das *Kamerabild*,
-  nicht das Wärmebild. Damit nicht jedes Bild gelesen werden muss, werden die
-  Bilder zuerst klein gesichtet: gleiche Szenen per Bild-Fingerabdruck
-  zusammengefasst (höchstens 5 s je Szene), je Szene nur das schärfste Bild
-  (bevorzugt volle Auflösung), und nur Bilder mit schriftähnlichen Mustern
-  gehen in die Texterkennung. Unsichere Zeilen werden verworfen, derselbe Text
-  auf vielen Bildern einmal geführt. Ergebnis: `ocr.json` (Zeilen je Bild mit
-  Sicherheit und Lage im Bild, dazu die Texte zusammengefasst).
+  Beschriftungen): liest das *Kamerabild*, nicht das Wärmebild, mit PP-OCRv5
+  (PaddleOCR, ≈ 13 MB, lateinische Schrift mit Umlauten). Das ist für Fotos
+  gemacht: auch schräge, kleine, dunkle oder auf dem Kopf stehende Schrift.
+  Damit nicht jedes Bild gelesen werden muss, werden die Bilder nach Szenen
+  gruppiert und je Szene die zwei schärfsten gelesen (etwa 1–2 s je Bild);
+  unsichere Zeilen fallen weg, gleiche Texte stehen einmal da. Ergebnis:
+  `ocr.json`. Tipp: Für kleine Typenschilder kurz ruhig und nah davor halten.
 - **⤓ Dokumentation (.zip):** das Paket zum Weitergeben:
   - `Bericht.html` – Kurzfassung, Ablauf (Orte, Markierungen, Gesagtes,
     gelesene Texte mit Uhrzeit), Bilder der wichtigen Momente (Wärmebild,

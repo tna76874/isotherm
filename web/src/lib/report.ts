@@ -298,7 +298,7 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
     h += `</table>`
   }
   if (r.ocr?.texts.length) {
-    h += `<h2>Erkannte Texte</h2><p class="sub">Automatisch gelesen (Tesseract) aus ${r.ocr.read} von ${r.ocr.pictures} Kamerabildern – kann Lesefehler enthalten.</p><table><tr><th>Text</th><th>Zuerst</th><th>Auf Bildern</th><th>Sicherheit</th></tr>`
+    h += `<h2>Erkannte Texte</h2><p class="sub">Automatisch gelesen (${esc(r.ocr.engine)}) aus ${r.ocr.read} von ${r.ocr.pictures} Kamerabildern – kann Lesefehler enthalten.</p><table><tr><th>Text</th><th>Zuerst</th><th>Auf Bildern</th><th>Sicherheit</th></tr>`
     for (const t of r.ocr.texts) h += `<tr><td>${esc(t.text)}</td><td class="k">${clock(t.first_ms)}</td><td>${t.seqs.length}</td><td>${t.conf} %</td></tr>`
     h += `</table>`
   }
