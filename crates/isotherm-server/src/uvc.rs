@@ -11,6 +11,7 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 // --- ioctl numbers (asm-generic layout: Linux on x86, ARM, AArch64) ------------
@@ -293,6 +294,12 @@ impl Assembler {
 
 // --- device -------------------------------------------------------------------
 
+/// Isochronous transfers: (count, packets each), from large to small; all keep
+/// 256 packets (32 ms at high speed) in flight, except the last resort.
+const ISO_PLANS: [(usize, usize); 5] = [(8, 32), (16, 16), (32, 8), (64, 4), (64, 2)];
+/// Index into ISO_PLANS that worked last (kept across reconnects).
+static ISO_PLAN: AtomicUsize = AtomicUsize::new(0);
+
 pub struct Camera {
     fd: OwnedFd,
     format: StreamFormat,
@@ -506,29 +513,56 @@ impl Camera {
 
     /// Streams frames to `on_frame` until it returns false or no data arrives
     /// for `timeout`.
+    ///
+    /// Each isochronous transfer needs one contiguous kernel buffer. On phones
+    /// memory is often too fragmented for large ones (ENOMEM on submit), so
+    /// this steps down to smaller transfers, with more of them in flight to keep
+    /// the same throughput, and remembers what worked.
     pub fn stream(
         &mut self,
         timeout: Duration,
         mut on_frame: impl FnMut(&[u8]) -> bool,
     ) -> io::Result<()> {
+        if self.endpoint.kind != 1 {
+            return self.stream_with(8, 0, timeout, &mut on_frame);
+        }
+        let first = ISO_PLAN.load(Ordering::Relaxed).min(ISO_PLANS.len() - 1);
+        for (i, &(urbs, packets)) in ISO_PLANS.iter().enumerate().skip(first) {
+            match self.stream_with(urbs, packets, timeout, &mut on_frame) {
+                Err(e) if e.kind() == io::ErrorKind::OutOfMemory && i + 1 < ISO_PLANS.len() => {
+                    let (u, p) = ISO_PLANS[i + 1];
+                    tracing::warn!("{e}; retrying with {u} transfers of {p} packets");
+                    ISO_PLAN.store(i + 1, Ordering::Relaxed);
+                }
+                r => return r,
+            }
+        }
+        unreachable!()
+    }
+
+    fn stream_with(
+        &mut self,
+        urb_count: usize,
+        per_urb: usize,
+        timeout: Duration,
+        on_frame: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<()> {
         let frame_size = self.format.width as usize * self.format.height as usize * 2;
         let mut asm = Assembler::new(frame_size);
         let iso = self.endpoint.kind == 1;
-        const URBS: usize = 8;
-        const PACKETS: usize = 32;
         let pkt = self.endpoint.packet_size as usize;
         let buf_len = if iso {
-            pkt * PACKETS
+            pkt * per_urb
         } else {
             self.max_payload.max(pkt).max(16 * 1024)
         };
-        let n_pk = if iso { PACKETS } else { 0 };
+        let n_pk = if iso { per_urb } else { 0 };
         let words =
             (std::mem::size_of::<Urb>() + n_pk * std::mem::size_of::<IsoPacket>()).div_ceil(8);
 
         // URB headers and their data buffers stay at fixed addresses while submitted.
-        let mut urbs: Vec<Vec<u64>> = (0..URBS).map(|_| vec![0u64; words]).collect();
-        let mut bufs: Vec<Vec<u8>> = (0..URBS).map(|_| vec![0u8; buf_len]).collect();
+        let mut urbs: Vec<Vec<u64>> = (0..urb_count).map(|_| vec![0u64; words]).collect();
+        let mut bufs: Vec<Vec<u8>> = (0..urb_count).map(|_| vec![0u8; buf_len]).collect();
 
         let prepare = |u: &mut Vec<u64>, b: &mut Vec<u8>| {
             u.iter_mut().for_each(|w| *w = 0);
@@ -556,10 +590,20 @@ impl Camera {
 
         let mut submitted = 0;
         let mut start = Ok(());
-        for k in 0..URBS {
+        for k in 0..urb_count {
             let urb = prepare(&mut urbs[k], &mut bufs[k]);
             if let Err(e) = self.ioctl(USBDEVFS_SUBMITURB, urb as *mut _) {
-                start = Err(ctx(&format!("submit transfer ({})", self.describe()), e));
+                let step = format!(
+                    "submit transfer {}/{urb_count} ({}, {per_urb} packets)",
+                    k + 1,
+                    self.describe()
+                );
+                start = Err(if e.raw_os_error() == Some(libc::ENOMEM) {
+                    // Recognisable for the retry in `stream`.
+                    io::Error::new(io::ErrorKind::OutOfMemory, format!("{step}: {e}"))
+                } else {
+                    ctx(&step, e)
+                });
                 break;
             }
             submitted += 1;
