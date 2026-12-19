@@ -209,6 +209,7 @@ Ein Release entsteht durch einen Versions-Tag:
 make bump                  # 0.1.1 → 0.1.2: Version in Cargo.toml/package.json, Commit, Tag
 make bump BUMP=minor       # 0.1.1 → 0.2.0 (BUMP=major → 1.0.0)
 make release               # Branch und Tag nach origin pushen
+make retag                 # letzten Tag auf den aktuellen Commit verschieben, neu pushen (z. B. nach einem Build-Fehler)
 ```
 
 Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für

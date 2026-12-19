@@ -257,6 +257,16 @@ release: ## Branch und Release-Tag pushen (Standard: Tag des letzten bump) – b
 	git push origin HEAD && git push origin "$$tag" && \
 	printf "$(G)✓ Tag $$tag gepusht.$(N) Die Pipeline baut jetzt APK und Linux-Pakete:\n  https://github.com/tna76874/isotherm/actions\n"
 
+.PHONY: retag
+retag: ## Bestehenden Tag auf den aktuellen Commit setzen und neu pushen (Standard: letzter Tag, sonst TAG=v1.2.3)
+	@test -z "$$(git status --porcelain)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
+	@tag="$(TAG)"; [ -n "$$tag" ] || tag=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null); \
+	case "$$tag" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) Kein Versions-Tag gefunden: TAG=v1.2.3 angeben.\n" >&2; exit 1;; esac; \
+	old=$$(git rev-parse --short "$$tag^{commit}" 2>/dev/null || echo neu); \
+	git tag -f -a "$$tag" -m "Isotherm $$tag" >/dev/null && \
+	git push origin HEAD && git push --force origin "refs/tags/$$tag" && \
+	printf "$(G)✓ $$tag: $$old → $$(git rev-parse --short HEAD), neu gepusht.$(N) Die Pipeline baut das Release neu.\n"
+
 # ---- Aufräumen -------------------------------------------------------------
 .PHONY: clean
 clean: ## Build-Ergebnisse löschen (Messungen bleiben erhalten)
