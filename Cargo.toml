@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/isotherm-core", "crates/isotherm-server", "crates/isotherm-android"]
+members = ["crates/isotherm-core", "crates/isotherm-server", "crates/isotherm-android", "crates/isotherm-wasm"]
 
 [workspace.package]
 version = "0.1.7"
@@ -10,3 +10,11 @@ license = "MIT"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Web viewer: small WebAssembly (cargo build -p isotherm-wasm --target wasm32-unknown-unknown --profile wasm).
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -9,7 +9,7 @@
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
   import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
-  import { api, importSession, mediaUrl, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { api, importSession, store, offline, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
@@ -112,6 +112,7 @@
       const [d, a] = await Promise.all([api.session(id), api.analysis(id)])
       meta = d.session
       markers = d.markers
+      resolveTracks(id, d.markers)
       regions = Array.isArray(a.regions) ? (a.regions as Region[]) : []
       from = typeof a.from === 'number' ? a.from : 0
       to = typeof a.to === 'number' ? a.to : null
@@ -163,8 +164,8 @@
       while (true) {
         const k = wanted
         const [id, idx, c] = k.split(':')
-        const r = await fetch(api.frameUrl(id, +idx, c === '0'))
-        const f = r.ok ? parseFrame(await r.arrayBuffer()) : null
+        const buf = await api.frame(id, +idx, c === '0').catch(() => null)
+        const f = buf ? parseFrame(buf) : null
         if (f) {
           cache.set(k, f)
           if (cache.size > 120) cache.delete(cache.keys().next().value!)
@@ -240,6 +241,13 @@
   // Played along with the frames at 1×: the track covering the current frame
   // runs from the matching point and is pulled back if it drifts.
   const tracks = $derived(markers.filter((m) => m.audio && m.duration_ms))
+  /** Playable URLs of the sound tracks (the browser store hands out object URLs). */
+  let trackUrls = new Map<string, string>()
+  async function resolveTracks(id: string, ms: Marker[]) {
+    const m = new Map<string, string>()
+    for (const t of ms) if (t.audio) m.set(t.audio, await store.mediaUrl(id, t.audio).catch(() => ''))
+    trackUrls = m
+  }
   let soundOn = $state(true)
   let sound: HTMLAudioElement | null = null
   let soundSrc = ''
@@ -256,7 +264,8 @@
       return
     }
     sound ??= new Audio()
-    const src = mediaUrl(meta!.id, tr.audio!)
+    const src = trackUrls.get(tr.audio!)
+    if (!src) return
     const at = (t - tr.time_ms) / 1000
     if (soundSrc !== src) {
       soundSrc = src
@@ -607,7 +616,7 @@
         <button class="ghost back" onclick={() => onselect(null)}>← Messungen</button>
         <input class="title" bind:value={nameDraft} onblur={saveMeta} onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} />
         <div class="actions">
-          <button onclick={() => saveUrl(api.downloadUrl(meta!.id), `isotherm-${meta!.id}.tar`)} title="Alle Rohdaten als .tar (für isotherm export oder Archiv)">⤓ Rohdaten</button>
+          <button onclick={() => api.download(meta!.id).catch((e) => (loadError = (e as Error).message))} title="Alle Rohdaten als .tar (für isotherm export oder Archiv)">⤓ Rohdaten</button>
           <button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>Löschen</button>
         </div>
       </div>

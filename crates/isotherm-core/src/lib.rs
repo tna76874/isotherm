@@ -168,6 +168,7 @@ impl Stats {
 /// | 12     | 4    | reserved (0)                       |
 /// | 16     | 8    | capture time, ms since Unix epoch  |
 /// | 24     | w*h*2| raw values, row-major `u16`        |
+pub mod analysis;
 pub mod flatfield;
 pub mod record;
 pub mod track;

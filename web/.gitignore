@@ -23,3 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 dist-game/
+dist-viewer/
+# built from crates/isotherm-wasm (make viewer-build)
+src/viewer/isotherm.wasm

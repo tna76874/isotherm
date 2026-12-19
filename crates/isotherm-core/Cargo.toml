@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
+serde = { version = "1", features = ["derive"] }

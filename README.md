@@ -311,8 +311,9 @@ make retag                 # letzten Tag auf den aktuellen Commit verschieben, n
 Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für
 zwei Architekturen (x86_64, arm64), das Flatpak, die Windows-.exe und die
 signierte APK und hängt alles an ein GitHub-Release an – dort holt Obtainium die
-App. Außerdem veröffentlicht sie das Flatpak-Repository auf GitHub Pages
-(Branch `gh-pages`), aus dem installierte Flatpaks ihre Updates holen. Alternativ von Hand unter *Actions → Release
+App. Außerdem veröffentlicht sie auf GitHub Pages (Branch `gh-pages`) den
+Web-Viewer und das Flatpak-Repository, aus dem installierte Flatpaks ihre
+Updates holen. Alternativ von Hand unter *Actions → Release
 → Run workflow* mit einer Versionsnummer.
 
 **Einmalig auf GitHub einzurichten:**
@@ -328,12 +329,12 @@ App. Außerdem veröffentlicht sie das Flatpak-Repository auf GitHub Pages
    `gh secret set`-Befehle):
    `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
    `ANDROID_KEY_PASSWORD`.
-3. **GitHub Pages für die Flatpak-Updates:** Das erste Release legt den Branch
+3. **GitHub Pages für Web-Viewer und Flatpak-Updates:** Das erste Release legt den Branch
    `gh-pages` an (dauert bis nach dem Release-Build). Danach einmal unter
    *Settings → Pages* bei *Source* „Deploy from a branch“ wählen, Branch
    `gh-pages`, Ordner `/ (root)`, *Save*. Nach ein, zwei Minuten ist
-   `https://tna76874.github.io/isotherm/` erreichbar, und die Flatpak-Befehle
-   oben funktionieren. Jedes weitere Release aktualisiert das von selbst.
+   `https://tna76874.github.io/isotherm/` erreichbar, der Web-Viewer unter
+   `…/isotherm/viewer/`, und die Flatpak-Befehle oben funktionieren. Jedes weitere Release aktualisiert das von selbst.
 4. Actions müssen erlaubt sein (*Settings → Actions → General*; bei eigenen
    Repos Standard). Die Schreibrechte für Releases holt sich der Workflow
    selbst (`permissions: contents: write`).
@@ -412,6 +413,30 @@ In der Auswertung läuft der Ton beim Abspielen mit 1× synchron zu den Bildern
 Tonspur ab der Stelle ab, an der sie beginnt. Die Tonspuren liegen als
 `voice-<zeit>.ogg/.webm` in der Messung und sind in Rohdaten-Export und Import
 enthalten.
+
+## Messungen im Browser ansehen (Web-Viewer)
+
+**https://tna76874.github.io/isotherm/viewer/**: Messungen ohne Installation
+auswerten, am PC, auf dem Tablet oder auf dem Handy.
+
+1. In der Isotherm-App die Messung öffnen und **„⤓ Rohdaten“** antippen. Das
+   speichert eine `.tar`-Datei.
+2. Im Web-Viewer **„⤒ Messung importieren“** klicken und die Datei wählen.
+3. Die Auswertung sieht aus wie in der App: durchblättern und abspielen,
+   Punkte und Felder mit Verlauf und CSV, Foto, Kamerabild überblenden,
+   Tonspuren anhören.
+
+Die Messungen bleiben **nur im Speicher dieses Browsers** auf diesem Gerät. Es
+wird nichts hochgeladen, GitHub liefert nur die leere Seite aus. Beim nächsten
+Besuch sind sie noch da. Mit **„Dauerhaft speichern“** oben bittet der Viewer
+den Browser, sie nicht von selbst zu löschen, wenn der Platz knapp wird. Eine
+lange Messung wird beim ersten Öffnen einmal eingelesen, danach öffnet sie
+sofort.
+
+Die Auswertung ist derselbe Rust-Code wie im Programm (als WebAssembly), die
+Zahlen sind also gleich. Der Viewer wird bei jedem Release mit gebaut und
+zusammen mit dem Flatpak-Repository auf GitHub Pages veröffentlicht. Lokal
+bauen und ansehen: `make viewer` (öffnet http://localhost:8090).
 
 ## Messungen auf ein anderes Gerät bringen
 

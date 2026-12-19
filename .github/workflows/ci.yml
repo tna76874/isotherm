@@ -30,6 +30,12 @@ jobs:
         run: cargo test --workspace --features isotherm-server/embed
       - name: Android library compiles
         run: cargo check --release --target aarch64-linux-android -p isotherm-android
+      - name: Web viewer (WebAssembly)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build -p isotherm-wasm --target wasm32-unknown-unknown --profile wasm
+          cp target/wasm32-unknown-unknown/wasm/isotherm_wasm.wasm web/src/viewer/isotherm.wasm
+          npm --prefix web run build:viewer
       - name: Windows build compiles (camera, own window)
         run: |
           rustup target add x86_64-pc-windows-gnu

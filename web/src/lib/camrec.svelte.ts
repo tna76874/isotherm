@@ -9,7 +9,7 @@
 // session::CameraPic). Transform: cam_uv = A·sensor_uv + b, in coordinates
 // 0..1 of the camera picture and of the unturned thermal sensor image.
 
-import { mediaUrl } from './api'
+import { store } from './api'
 import { compose, invert, uvAffine, type Orient } from './orient'
 import type { CameraOverlay } from './renderer'
 
@@ -126,10 +126,10 @@ export interface CameraPic {
 
 /** Index of the camera pictures of a session by frame sequence number; null when there are none. */
 export async function loadCameraIndex(id: string): Promise<Map<number, CameraPic> | null> {
-  const r = await fetch(mediaUrl(id, 'camera.jsonl'))
-  if (!r.ok) return null
+  const text = await store.mediaText(id, 'camera.jsonl')
+  if (text === null) return null
   const map = new Map<number, CameraPic>()
-  for (const line of (await r.text()).split('\n')) {
+  for (const line of text.split('\n')) {
     try {
       const p = JSON.parse(line) as CameraPic
       if (typeof p.seq === 'number' && p.a?.length === 4) map.set(p.seq, p)
@@ -141,10 +141,8 @@ export async function loadCameraIndex(id: string): Promise<Map<number, CameraPic
 }
 
 /** The picture itself (one Range request out of camera.mjpg). */
-export async function loadCameraPic(id: string, p: CameraPic, signal?: AbortSignal): Promise<ImageBitmap> {
-  const r = await fetch(mediaUrl(id, 'camera.mjpg'), { headers: { Range: `bytes=${p.off}-${p.off + p.len - 1}` }, signal })
-  if (!r.ok) throw new Error(`Kamerabild: HTTP ${r.status}`)
-  const blob = new Blob([await r.arrayBuffer()], { type: 'image/jpeg' })
+export async function loadCameraPic(id: string, p: CameraPic): Promise<ImageBitmap> {
+  const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
   return createImageBitmap(blob)
 }
 

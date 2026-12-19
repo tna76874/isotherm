@@ -169,6 +169,23 @@ export: $(BIN) ## Messung nach NumPy/CSV exportieren (SESSION=id, CELSIUS=1)
 	  $(MAKE) sessions >&2; exit 1; fi
 	$(BIN) export --data $(DATA) $(if $(CELSIUS),--celsius) "$(SESSION)"
 
+# ---- Web-Viewer (GitHub Pages) ----------------------------------------------
+WASM := target/wasm32-unknown-unknown/wasm/isotherm_wasm.wasm
+
+.PHONY: viewer-build
+viewer-build: web/node_modules/.package-lock.json ## Web-Viewer bauen (web/dist-viewer, wie auf GitHub Pages)
+	@printf "$(Y)→ Baue Auswertung als WebAssembly …$(N)\n"
+	@rustup target list --installed 2>/dev/null | grep -q wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+	cargo build --quiet -p isotherm-wasm --target wasm32-unknown-unknown --profile wasm
+	cp $(WASM) web/src/viewer/isotherm.wasm
+	cd web && npm run build:viewer
+	@printf "$(G)✓ Web-Viewer in web/dist-viewer/$(N)\n"
+
+.PHONY: viewer
+viewer: viewer-build ## Web-Viewer bauen und unter http://localhost:8090 zeigen
+	@printf "$(G)→ http://localhost:8090$(N) (Strg+C beendet)\n"
+	cd web/dist-viewer && python3 -m http.server 8090 --bind 127.0.0.1
+
 # ---- Qualität --------------------------------------------------------------
 .PHONY: test
 test: setup $(WEB_STAMP) $(GAME_STAMP) ## Alle Tests und Prüfungen
@@ -291,5 +308,5 @@ retag: ## Bestehenden Tag auf den aktuellen Commit setzen und neu pushen (Standa
 .PHONY: clean
 clean: ## Build-Ergebnisse löschen (Messungen bleiben erhalten)
 	cargo clean
-	rm -rf web/dist web/dist-game dist android/app/build android/app/src/main/jniLibs
+	rm -rf web/dist web/dist-game web/dist-viewer web/src/viewer/isotherm.wasm dist android/app/build android/app/src/main/jniLibs
 	@printf "$(G)✓ Aufgeräumt.$(N) Messungen in $(DATA)/ wurden nicht angerührt.\n"

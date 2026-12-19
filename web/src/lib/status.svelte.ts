@@ -1,10 +1,11 @@
 // Server status, polled once a second by whichever view is open.
 
-import { api, type Status } from './api'
+import { api, offline, type Status } from './api'
 
 export const server = $state<{ status: Status | null; error: string }>({ status: null, error: '' })
 
 export async function poll() {
+  if (offline()) return // web viewer: no server
   try {
     server.status = await api.status()
     server.error = ''

@@ -1,3 +1,4 @@
+import { saveUrl } from './save'
 export interface CameraStatus {
   connected: boolean
   device: string | null
@@ -103,6 +104,8 @@ export interface Marker {
   duration_ms?: number
 }
 
+export const importSession = (file: File, onProgress: (fraction: number) => void) => store.importSession(file, onProgress)
+
 export interface CalibrationReport {
   frames: number
   scene_celsius: number
@@ -127,7 +130,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
  * Uploads a measurement archive (.tar from "Rohdaten"); XHR for the progress.
  * Resolves with the new session id.
  */
-export function importSession(file: File, onProgress: (fraction: number) => void): Promise<string> {
+function httpImport(file: File, onProgress: (fraction: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest()
     x.open('POST', '/api/sessions/import')
@@ -148,9 +151,76 @@ export function importSession(file: File, onProgress: (fraction: number) => void
   })
 }
 
-/** URL of a media file of a session (sound track, camera video, camera.jsonl). */
-export const mediaUrl = (id: string, name: string) =>
+/** URL of a media file of a session (sound track, camera pictures). */
+const mediaPath = (id: string, name: string) =>
   `/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`
+const sid = (id: string) => encodeURIComponent(id)
+
+export type TrackRequest = { rois: TrackRoi[]; from?: number; to?: number; max_samples?: number; corrected?: boolean }
+
+/**
+ * Where stored measurements come from: the Isotherm server, or in the web
+ * viewer the browser's own storage (see viewer/local.ts). The analysis only
+ * talks to this.
+ */
+export interface Store {
+  sessions(): Promise<SessionMeta[]>
+  session(id: string): Promise<{ session: SessionMeta; markers: Marker[] }>
+  updateSession(id: string, patch: { name?: string; notes?: string }): Promise<SessionMeta>
+  deleteSession(id: string): Promise<unknown>
+  timeline(id: string, max?: number): Promise<Timeline>
+  track(id: string, req: TrackRequest): Promise<TrackResult>
+  analysis(id: string): Promise<Record<string, unknown>>
+  putAnalysis(id: string, data: unknown): Promise<unknown>
+  /** Frame packet (protocol.ts), or null. */
+  frame(id: string, index: number, raw?: boolean): Promise<ArrayBuffer | null>
+  /** Saves the raw data (.tar) on the device. */
+  download(id: string): Promise<void>
+  importSession(file: File, onProgress: (fraction: number) => void): Promise<string>
+  /** Text of a media file, or null when the session has none. */
+  mediaText(id: string, name: string): Promise<string | null>
+  /** Bytes off..off+len of a media file. */
+  mediaSlice(id: string, name: string, off: number, len: number): Promise<ArrayBuffer>
+  /** URL to play a media file from. */
+  mediaUrl(id: string, name: string): Promise<string>
+}
+
+const serverStore: Store = {
+  sessions: () => call<SessionMeta[]>('GET', '/api/sessions'),
+  session: (id) => call('GET', `/api/sessions/${sid(id)}`),
+  updateSession: (id, patch) => call<SessionMeta>('PATCH', `/api/sessions/${sid(id)}`, patch),
+  deleteSession: (id) => call<unknown>('DELETE', `/api/sessions/${sid(id)}`),
+  timeline: (id, max = 1500) => call<Timeline>('GET', `/api/sessions/${sid(id)}/timeline?max=${max}`),
+  track: (id, req) => call<TrackResult>('POST', `/api/sessions/${sid(id)}/track`, req),
+  analysis: (id) => call<Record<string, unknown>>('GET', `/api/sessions/${sid(id)}/analysis`),
+  putAnalysis: (id, data) => call<unknown>('PUT', `/api/sessions/${sid(id)}/analysis`, data),
+  async frame(id, index, raw = false) {
+    const r = await fetch(`/api/sessions/${sid(id)}/frames/${index}${raw ? '?raw=1' : ''}`)
+    return r.ok ? r.arrayBuffer() : null
+  },
+  async download(id) {
+    saveUrl(`/api/sessions/${sid(id)}/download`, `isotherm-${id}.tar`)
+  },
+  importSession: httpImport,
+  async mediaText(id, name) {
+    const r = await fetch(mediaPath(id, name))
+    return r.ok ? r.text() : null
+  },
+  async mediaSlice(id, name, off, len) {
+    const r = await fetch(mediaPath(id, name), { headers: { Range: `bytes=${off}-${off + len - 1}` } })
+    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`)
+    return r.arrayBuffer()
+  },
+  mediaUrl: async (id, name) => mediaPath(id, name),
+}
+
+/** The store in use; the web viewer replaces it before the page starts. */
+export let store: Store = serverStore
+export function useStore(s: Store) {
+  store = s
+}
+/** True in the web viewer (no server, no camera). */
+export const offline = () => store !== serverStore
 
 export const api = {
   status: () => call<Status>('GET', '/api/status'),
@@ -163,17 +233,15 @@ export const api = {
   marker: (label: string, kind: string, note = '', sensors?: Record<string, unknown>) =>
     call<Marker>('POST', '/api/session/marker', { label, kind, note, sensors }),
   sensors: (data: Record<string, unknown>) => call<void>('POST', '/api/session/sensors', data),
-  sessions: () => call<SessionMeta[]>('GET', '/api/sessions'),
-  updateSession: (id: string, patch: { name?: string; notes?: string }) =>
-    call<SessionMeta>('PATCH', `/api/sessions/${encodeURIComponent(id)}`, patch),
-  deleteSession: (id: string) => call<unknown>('DELETE', `/api/sessions/${encodeURIComponent(id)}`),
-  timeline: (id: string, max = 1500) => call<Timeline>('GET', `/api/sessions/${encodeURIComponent(id)}/timeline?max=${max}`),
-  track: (id: string, req: { rois: TrackRoi[]; from?: number; to?: number; max_samples?: number; corrected?: boolean }) =>
-    call<TrackResult>('POST', `/api/sessions/${encodeURIComponent(id)}/track`, req),
-  analysis: (id: string) => call<Record<string, unknown>>('GET', `/api/sessions/${encodeURIComponent(id)}/analysis`),
-  putAnalysis: (id: string, data: unknown) => call<unknown>('PUT', `/api/sessions/${encodeURIComponent(id)}/analysis`, data),
-  frameUrl: (id: string, index: number, raw = false) =>
-    `/api/sessions/${encodeURIComponent(id)}/frames/${index}${raw ? '?raw=1' : ''}`,
-  downloadUrl: (id: string) => `/api/sessions/${encodeURIComponent(id)}/download`,
-  session: (id: string) => call<{ session: SessionMeta; markers: Marker[] }>('GET', `/api/sessions/${encodeURIComponent(id)}`),
+  // Stored measurements: through the store (server or browser).
+  sessions: () => store.sessions(),
+  updateSession: (id: string, patch: { name?: string; notes?: string }) => store.updateSession(id, patch),
+  deleteSession: (id: string) => store.deleteSession(id),
+  timeline: (id: string, max = 1500) => store.timeline(id, max),
+  track: (id: string, req: TrackRequest) => store.track(id, req),
+  analysis: (id: string) => store.analysis(id),
+  putAnalysis: (id: string, data: unknown) => store.putAnalysis(id, data),
+  frame: (id: string, index: number, raw = false) => store.frame(id, index, raw),
+  download: (id: string) => store.download(id),
+  session: (id: string) => store.session(id),
 }

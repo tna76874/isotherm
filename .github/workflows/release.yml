@@ -5,6 +5,7 @@
 #     repository on GitHub Pages for automatic updates
 #   - Windows: one .exe (own window, WebView2; camera via Media Foundation)
 #   - Android: signed APK, installable and updatable with Obtainium
+#   - Web viewer: look at measurements in the browser (GitHub Pages /viewer/)
 # and attaches them to a GitHub release.
 
 name: Release
@@ -163,16 +164,51 @@ jobs:
           path: site
           include-hidden-files: true
 
-  # Publishes the Flatpak repository on the gh-pages branch, served by GitHub
-  # Pages (Settings → Pages → Branch: gh-pages, once).
+  # Web viewer: the analysis of the app in the browser, measurements in the
+  # browser's storage; the analysis itself is the Rust code as WebAssembly.
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+      - name: Build
+        run: |
+          cargo build -p isotherm-wasm --target wasm32-unknown-unknown --profile wasm
+          cp target/wasm32-unknown-unknown/wasm/isotherm_wasm.wasm web/src/viewer/isotherm.wasm
+          npm --prefix web ci
+          npm --prefix web run build:viewer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: viewer
+          path: web/dist-viewer
+
+  # Publishes the Flatpak repository and the web viewer on the gh-pages
+  # branch, served by GitHub Pages (Settings → Pages → Branch: gh-pages, once):
+  #   https://tna76874.github.io/isotherm/          start page
+  #   https://tna76874.github.io/isotherm/viewer/   web viewer
+  #   https://tna76874.github.io/isotherm/repo      Flatpak repository
   pages:
-    needs: flatpak
+    needs: [flatpak, viewer]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: flatpak-repo
           path: site
+      - uses: actions/download-artifact@v4
+        with:
+          name: viewer
+          path: site/viewer
       - uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -180,7 +216,7 @@ jobs:
           publish_branch: gh-pages
           # No history: the branch only ever holds the latest version.
           force_orphan: true
-          commit_message: Flatpak ${{ env.VERSION }}
+          commit_message: Pages ${{ env.VERSION }}
 
   android:
     needs: web

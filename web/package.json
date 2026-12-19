@@ -10,6 +10,8 @@
     "test": "node --test test/*.test.ts",
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
     "build:game": "vite build --mode game",
+    "build:viewer": "vite build --mode viewer",
+    "dev:viewer": "vite --mode viewer",
     "dev:game": "vite --mode game"
   },
   "devDependencies": {

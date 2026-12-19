@@ -1387,6 +1387,7 @@ name = "isotherm-core"
 version = "0.1.7"
 dependencies = [
  "lz4_flex",
+ "serde",
 ]
 
 [[package]]
@@ -1412,6 +1413,14 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.61.3",
  "wry",
+]
+
+[[package]]
+name = "isotherm-wasm"
+version = "0.1.7"
+dependencies = [
+ "isotherm-core",
+ "serde_json",
 ]
 
 [[package]]
