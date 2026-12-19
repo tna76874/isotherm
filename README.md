@@ -11,6 +11,13 @@ Erwachsene vor der Kamera, bedient nur mit der warmen Hand.
 | **Wärmespiel** | 5 Minispiele, 1 oder 2 Spieler, Bedienung über „Wärme-Knöpfe“ – Kamera aufstellen, fertig |
 | **Plattformen** | Linux x86_64 (auch als Flatpak), Raspberry Pi mit 64-Bit-System (arm64), Windows 10/11, Android 8+ |
 
+<p>
+  <img src="docs/bilder/handy-live.png" height="360" alt="Aufnehmen am Handy">
+  <img src="docs/bilder/pc-auswertung.png" height="360" alt="Auswertung am PC">
+</p>
+
+Mehr Bilder: [docs/](docs/README.md) (künstliche Beispieldaten).
+
 ## Installieren
 
 ### Android (mit Obtainium)
@@ -99,8 +106,10 @@ Erst wenn das Release-Build auf GitHub durchgelaufen ist (Haken unter
 und auf die Zeile `Seite: geladen: …` achten: Sie nennt Fenstergröße,
 Pixelverhältnis und Stylesheets. Fehler der Seite erscheinen dort ebenfalls als
 `Seite: …`. Rechtsklick → *Element untersuchen* öffnet die Entwicklerwerkzeuge.
-(Ein leeres Fenster gab es bis 0.2.0 auf Desktops, die keine Bildschirm-DPI
-melden; seitdem setzt die App dann 96 DPI.)
+(Bis 0.2.1 blieb das Fenster auf manchen Rechnern leer: WebKit hing mit den
+Schriften des Rechners in der Schriftsuche fest, und mit NVIDIA-Karten schlug
+das Zeichnen fehl. Seitdem benutzt das Flatpak nur die Schriften seiner Laufzeit
+und zeichnet ohne GBM/DMABUF.)
 
 **Entfernen:** `flatpak uninstall --user io.github.tna76874.isotherm` (Messungen
 bleiben liegen; mit `--delete-data` werden sie mit gelöscht).
@@ -128,6 +137,21 @@ nicht nötig. Messungen liegen unter `%LOCALAPPDATA%\Isotherm`, Downloads in
 `Downloads\Isotherm`. Wärmespiel: `isotherm-….exe game` in der
 Eingabeaufforderung. Die Datei ist nicht signiert; Windows SmartScreen fragt
 beim ersten Start nach („Weitere Informationen“ → „Trotzdem ausführen“).
+
+### Linux ohne Installation: ein Befehl, ein Ordner
+
+Holt Isotherm in den **aktuellen Ordner** und startet es. Es wird nichts
+installiert, kein Startmenü-Eintrag, kein Admin-Passwort:
+
+```sh
+mkdir -p isotherm-mobil && cd isotherm-mobil && curl -fsSL https://raw.githubusercontent.com/tna76874/isotherm/main/packaging/portable.sh | sh
+```
+
+Im Ordner liegen danach nur das Programm (`isotherm`) und die Messungen
+(`isotherm-daten`). Derselbe Befehl noch einmal holt eine neue Version, falls es
+eine gibt, und startet. Ohne Internet: `./isotherm app --data isotherm-daten`.
+Wärmespiel: am Ende `| sh -s -- game`. **Entfernen:** Ordner löschen. Angezeigt
+wird die App in Chromium/Chrome, Firefox oder dem Standardbrowser.
 
 ### Linux (PC, Laptop, Raspberry Pi)
 
@@ -168,8 +192,19 @@ macOS: noch nicht unterstützt.
 Sensoren laufen von selbst mit, gespeichert werden 5 Bilder pro Sekunde.
 Während der Messung gibt es nur drei große Knöpfe: **📍 Markieren**,
 **📷 Foto**, **■ Beenden**. Danach führt **Ansehen und auswerten** direkt
-zur Messung. Alles andere (Messpunkte, Beschriftung, Ausrichtung,
-Transkription, Texterkennung, Bericht) geht hinterher in der Auswertung.
+zur Messung. Alles andere (Messpunkte, Beschriftung, Transkription,
+Texterkennung, Bericht) geht hinterher in der Auswertung.
+
+Steht das Wärmebild quer oder auf dem Kopf: **↻ Bild drehen** über dem Bild dreht
+es je Tipp um 90°, auch während der Messung. Die App merkt sich die Lage, und
+jede Drehung wird mit der Messung gespeichert.
+
+Direkt im Bild: **rechts hoch oder runter wischen** blendet zwischen Kamerabild
+und Wärmebild über, **zwei Finger** rücken das Kamerabild zurecht. Mit **✥
+Kamerabild ausrichten** reicht auch ein Finger oder die Maus: Dann ist das ganze
+Kamerabild um das Wärmebild herum zu sehen; **✓ Passt so** beendet es. Von Hand
+ausgerichtet bleibt es so, bis man **Automatisch** drückt.
+
 **Mehr Optionen …** zeigt die vollständige Ansicht (Bezeichnung, Aufnahmerate,
 Messpunkte, Feinjustage, Halo-Korrektur); die App merkt sich die Wahl.
 
@@ -198,12 +233,23 @@ dazu Orte, Markierungen (`M`) und Fotos (`P`).
   Teil), verfolgt der Punkt es anhand seines Wärmemusters. Feste Punkte bleiben
   an derselben Bildstelle. Gesetzt wird im Anfangsbild der Auswertung.
 - Punkte, Felder und Bereich werden mit der Messung gespeichert (`analysis.json`).
-- **Kamerabild ausrichten** (unter dem Bild, „Ausrichten“): Kamerabild mit
-  Pfeilen, ＋/－ und ↺/↻ von Hand verschieben, skalieren und drehen oder
-  **Automatisch** am aktuellen Bild ausrichten lassen, dann **Für alle Bilder
-  speichern** oder **Ab diesem Bild** (z. B. nachdem die Kamera verrutscht ist).
-  Gespeichert wird in `camera.jsonl`; die Ausrichtung wie aufgenommen bleibt in
-  `camera.orig.jsonl`, **Wie aufgenommen** stellt sie wieder her.
+- **Kamerabild ausrichten** (unter dem Bild, „Ausrichten“): das Kamerabild im
+  Bild **ziehen**; Größe mit Mausrad oder zwei Fingern, drehen mit Umschalt +
+  ziehen oder zwei Fingern. Es ist dabei ganz zu sehen, der weiße Rahmen ist das
+  Wärmebild. Fein geht es mit den Pfeilen, oder **Automatisch** am aktuellen
+  Bild. Dann **Für alle Bilder speichern** (alle gleich gehaltenen Bilder
+  bekommen genau diese Lage) oder **Ab diesem Bild** (z. B. nachdem die Kamera
+  verrutscht ist). Gespeichert wird in `camera.jsonl`; die Ausrichtung wie
+  aufgenommen bleibt in `camera.orig.jsonl`, **Wie aufgenommen** stellt sie
+  wieder her.
+- **Farben:** eine feste Skala für die ganze Messung (gleiche Farbe = gleiche
+  Temperatur, auch im Bericht); „Farben je Bild“ zeigt mehr Kontrast.
+- **Handy-Sensoren:** alles, was das Handy aufgezeichnet hat. Oben die Werte im
+  Moment des angezeigten Bildes (Blickrichtung, Neigung, Bewegung, Schritte,
+  Höhe und Stockwerk, Luftdruck, Helligkeit, GPS, …), darunter Kurven, der Weg
+  nach GPS, jeder Sensor einzeln mit allen Achsen und die Liste der
+  Sensorbausteine. Klick in eine Kurve springt zum Bild; umschaltbar auf
+  1 Minute oder 10 Sekunden um das Bild.
 - **Dokumentation** (Karte unter dem Bild), siehe
   [Transkription, Texterkennung, Bericht](#transkription-texterkennung-bericht).
 
@@ -521,6 +567,8 @@ hochgeladen.
   „Untertitel im Auftrag …“). Ergebnis: `transcript.json`, mit absoluten
   Zeiten, also passend zu den Bildern. Optional **Tonspur danach löschen**:
   nur nach gespeicherter Transkription; die Markierung bleibt („Ton gelöscht“).
+  Löschen geht auch jederzeit von Hand, mit oder ohne Transkript: **🗑** hier
+  (alle) oder bei der einzelnen Markierung.
 - **Text in den Kamerabildern erkennen** (Schilder, Typenschilder,
   Beschriftungen): Tesseract (Deutsch und Englisch) über das *Kamerabild*,
   nicht das Wärmebild. Damit nicht jedes Bild gelesen werden muss, werden die

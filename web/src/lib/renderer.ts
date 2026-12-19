@@ -31,6 +31,8 @@ uniform float u_camStrength;
 uniform mat2 u_camA;
 uniform vec2 u_camB;
 uniform vec2 u_camTexel;
+// More than 1: the thermal image is smaller, with the camera picture around it (aligning).
+uniform float u_stage;
 in vec2 v_uv;
 out vec4 o;
 
@@ -45,7 +47,14 @@ float luma(vec2 uv) {
 
 void main() {
   // View -> sensor: undo the clockwise quarter turns, then the mirroring.
-  vec2 s = v_uv;
+  vec2 uv = (v_uv - 0.5) * u_stage + 0.5;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+    vec2 c = u_camA * uv + u_camB;
+    bool in_cam = u_camMode != 0 && all(greaterThanEqual(c, vec2(0.0))) && all(lessThanEqual(c, vec2(1.0)));
+    o = vec4(in_cam ? texture(u_cam, c).rgb * 0.6 : vec3(0.07), 1.0);
+    return;
+  }
+  vec2 s = uv;
   for (int i = 0; i < 3; i++) {
     if (i < u_turn) s = vec2(s.y, 1.0 - s.x);
   }
@@ -65,7 +74,7 @@ void main() {
   vec3 heat = texture(u_lut, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;
 
   if (u_camMode != 0) {
-    vec2 c = u_camA * v_uv + u_camB;
+    vec2 c = u_camA * uv + u_camB;
     if (all(greaterThanEqual(c, vec2(0.0))) && all(lessThanEqual(c, vec2(1.0)))) {
       if (u_camMode == 1) {
         heat = mix(heat, texture(u_cam, c).rgb, u_camStrength);
@@ -121,7 +130,7 @@ export class Renderer {
     gl.useProgram(prog)
     for (const n of [
       'u_raw', 'u_lut', 'u_cam', 'u_size', 'u_lo', 'u_hi', 'u_smooth', 'u_flip', 'u_turn',
-      'u_camMode', 'u_camStrength', 'u_camA', 'u_camB', 'u_camTexel',
+      'u_camMode', 'u_camStrength', 'u_camA', 'u_camB', 'u_camTexel', 'u_stage',
     ])
       this.u[n] = gl.getUniformLocation(prog, n)
 
@@ -167,6 +176,7 @@ export class Renderer {
     smooth: boolean,
     o: Orient = { flip: false, turn: 0 },
     cam: CameraOverlay | null = null,
+    stage = 1,
   ) {
     const gl = this.gl
     const c = this.canvas
@@ -192,6 +202,7 @@ export class Renderer {
     gl.uniform1i(this.u.u_smooth, smooth ? 1 : 0)
     gl.uniform1i(this.u.u_flip, o.flip ? 1 : 0)
     gl.uniform1i(this.u.u_turn, o.turn)
+    gl.uniform1f(this.u.u_stage, stage)
 
     let mode = 0
     const [camW, camH] = cam

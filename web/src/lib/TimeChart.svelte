@@ -14,7 +14,7 @@
 </script>
 
 <script lang="ts">
-  // Temperature over time on one °C axis: lines with optional bands, markers,
+  // Values over time on one axis (°C unless `unit` says otherwise): lines with optional bands, markers,
   // a cursor for the current frame, hover crosshair with tooltip, click to seek.
 
   interface Props {
@@ -29,6 +29,11 @@
     clock?: boolean
     onseek?: (t: number) => void
     legend?: boolean
+    unit?: string
+    /** Elapsed time counts from here (default: the first sample). */
+    origin?: number | null
+    /** Time axis from/to (default: first to last sample). */
+    domain?: [number, number] | null
   }
   let {
     times,
@@ -40,6 +45,9 @@
     clock = false,
     onseek,
     legend = true,
+    unit = '°C',
+    origin = null,
+    domain = null,
   }: Props = $props()
 
   let canvas: HTMLCanvasElement
@@ -59,17 +67,22 @@
         }
     }
     if (!isFinite(lo)) return { lo: 0, hi: 1 }
-    if (hi - lo < 1) {
+    const least = unit === '°C' ? 1 : Math.max(Math.abs(hi + lo) / 2000, 0.02)
+    if (hi - lo < least) {
       const m = (hi + lo) / 2
-      lo = m - 0.5
-      hi = m + 0.5
+      lo = m - least / 2
+      hi = m + least / 2
     }
     const pad = (hi - lo) * 0.06
     return { lo: lo - pad, hi: hi + pad }
   })
 
-  const t0 = $derived(times[0] ?? 0)
-  const t1 = $derived(Math.max(times[times.length - 1] ?? 1, t0 + 1))
+  const t0 = $derived(domain?.[0] ?? times[0] ?? 0)
+  const t1 = $derived(Math.max(domain?.[1] ?? times[times.length - 1] ?? 1, t0 + 1))
+  const zero = $derived(origin ?? t0)
+  /** Short sign for the axis; the full unit is in the tooltip. */
+  const sign = $derived(unit.startsWith('°') ? '°' : '')
+  const places = (v: number) => (unit === '°C' ? 2 : Math.abs(v) >= 100 ? 1 : Math.abs(v) >= 1 ? 2 : 3)
 
   const xOf = (t: number) => PAD.l + ((t - t0) / (t1 - t0)) * (width - PAD.l - PAD.r)
   const yOf = (v: number) => PAD.t + (1 - (v - bounds.lo) / (bounds.hi - bounds.lo)) * (height - PAD.t - PAD.b)
@@ -84,7 +97,7 @@
 
   function fmtT(t: number, step: number) {
     if (clock) return new Date(t).toLocaleTimeString('de-DE', step < 60000 ? {} : { hour: '2-digit', minute: '2-digit' })
-    const s = (t - t0) / 1000
+    const s = Math.max(0, t - zero) / 1000
     const m = Math.floor(s / 60)
     const sec = s - m * 60
     return step < 1000 ? `${m}:${sec.toFixed(1).padStart(4, '0')}` : `${m}:${String(Math.round(sec)).padStart(2, '0')}`
@@ -97,7 +110,7 @@
   $effect(() => {
     if (!canvas || width <= 0) return
     // Track dependencies explicitly for redraws.
-    void [times, series, markers, cursor, range, height, bounds, hoverX]
+    void [times, series, markers, cursor, range, height, bounds, hoverX, t0, t1, zero]
     const dpr = window.devicePixelRatio || 1
     canvas.width = Math.round(width * dpr)
     canvas.height = Math.round(height * dpr)
@@ -129,7 +142,7 @@
       ctx.moveTo(PAD.l, y)
       ctx.lineTo(width - PAD.r, y)
       ctx.stroke()
-      ctx.fillText(`${+v.toFixed(2)}°`, PAD.l - 6, y)
+      ctx.fillText(`${+v.toFixed(ys < 0.02 ? 4 : 2)}${sign}`, PAD.l - 6, y)
     }
 
     // X labels
@@ -140,7 +153,7 @@
       const xs = steps.find((s) => span / s <= target) ?? 36e5
       ctx.textAlign = 'center'
       ctx.textBaseline = 'top'
-      const base = clock ? Math.ceil(t0 / xs) * xs : t0
+      const base = clock ? Math.ceil(t0 / xs) * xs : zero + Math.ceil((t0 - zero) / xs) * xs
       for (let t = base; t <= t1; t += xs) ctx.fillText(fmtT(t, xs), xOf(t), height - PAD.b + 6)
     }
 
@@ -281,7 +294,7 @@
       <div class="tip" class:left={hover.x > width * 0.65} style:left="{hover.x}px">
         <time>{clock ? new Date(hover.t).toLocaleTimeString('de-DE') : fmtT(hover.t, 100)}</time>
         {#each hover.rows as r (r.label)}
-          <div><i style:background={r.color}></i>{r.label}<b>{r.v == null ? '–' : `${r.v.toFixed(2)} °C`}</b></div>
+          <div><i style:background={r.color}></i>{r.label}<b>{r.v == null ? '–' : `${r.v.toFixed(places(r.v))} ${unit}`}</b></div>
         {/each}
         {#if hover.marker}<div class="mk">◆ {hover.marker.label}</div>{/if}
       </div>

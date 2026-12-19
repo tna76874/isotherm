@@ -405,3 +405,29 @@ export function searchQuarters(t: Grad, cam: Pyramid, camW: number, camH: number
 export function cameraPyramid(gray: Float32Array, w: number, h: number, f: number): Pyramid {
   return { coarse: cameraGrad(gray, w, h, 3), fine: cameraGrad(gray, w, h, 1), f }
 }
+
+/**
+ * The alignment after the camera picture was moved by a gesture on screen
+ * (Gesture in realign.ts): around `at`, then by `by`, in pixels of a thermal
+ * image shown w pixels wide. tw×th: size of the thermal view.
+ */
+export function moveAlign(
+  a: Align,
+  g: { w: number; h: number; at: [number, number]; by?: [number, number]; k?: number; rot?: number },
+  tw: number,
+  th: number,
+): Align {
+  const f = tw / g.w, K = g.k ?? 1, R = g.rot ?? 0
+  const at = [g.at[0] * f - tw / 2, g.at[1] * f - th / 2]
+  const to = [at[0] + (g.by?.[0] ?? 0) * f, at[1] + (g.by?.[1] ?? 0) * f]
+  const k = a.k / K, rot = a.rot - R
+  // Thermal point p now shows what was at: at + R⁻¹(p − to)/K; here for p = 0.
+  const c = Math.cos(a.rot) * a.k, s = Math.sin(a.rot) * a.k
+  const c2 = Math.cos(rot) * k, s2 = Math.sin(rot) * k
+  return {
+    k,
+    rot,
+    cx: a.cx + c * at[0] - s * at[1] - (c2 * to[0] - s2 * to[1]),
+    cy: a.cy + s * at[0] + c * at[1] - (s2 * to[0] + c2 * to[1]),
+  }
+}

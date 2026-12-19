@@ -26,12 +26,14 @@
     overlay,
     align as alignCamera,
     nudge,
+    moveCamera,
     resetAlign,
     alignInfo,
     saveCameraSettings,
     GOOD_SCORE,
     cameraVideo,
   } from './camera.svelte'
+  import { zoomFor, type Gesture } from './realign'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
   import { motion, resumeMotion, startMotion, stopMotion } from './motion.svelte'
   import { camrec, capture, flushCamrec, resetCamrec, saveCamrecSettings } from './camrec.svelte'
@@ -104,6 +106,23 @@
   function adjust(d: { x?: number; y?: number; k?: number; rot?: number }) {
     if (frame) nudge(frame, view, sensors.screenAngle, d)
   }
+  /** Aligning right in the image: the whole camera picture shows around the thermal image. */
+  let aligning = $state(false)
+  let stage = $state(1.5)
+  function toggleAligning() {
+    aligning = !aligning && !!camOverlay
+    if (!aligning) return
+    tool = null
+    if (camera.strength < 0.2 || camera.strength > 0.8) camera.strength = 0.5
+    stage = zoomFor({ M: camOverlay!.A, m: camOverlay!.b })
+  }
+  $effect(() => {
+    if (!camOverlay) aligning = false
+  })
+  const camGesture = (g: Gesture) => {
+    if (frame) moveCamera(frame, view, sensors.screenAngle, g)
+  }
+  const fadeBy = (by: number) => (camera.strength = Math.min(1, Math.max(0, camera.strength + by)))
   const camStored = $derived(camera.aligns[String(sensors.screenAngle)] ?? null)
 
   // Aligns by itself as soon as camera and thermal image are there; then
@@ -385,7 +404,7 @@
 
   // --- snapshot ----------------------------------------------------------------
   function snapshot() {
-    if (!renderer || !frame || !stats) return
+    if (!renderer || !frame || !stats || aligning) return
     snapshotPng(renderer, frame, stats, { flip, rotate: false, turn, regions: regionViews, info: sensorCaption() || undefined })
     if (recording) addMarker('photo', 'Foto', place.trim())
   }
@@ -424,6 +443,8 @@
         </button>
       </div>
       {#if tool}<span class="hint">{tool === 'spot' ? 'Ins Bild klicken' : 'Rechteck im Bild aufziehen'} · Esc bricht ab</span>{/if}
+      {:else if status?.camera.connected && frame}
+        <button class="turn" onclick={() => turnMount(1)} title="Steht das Wärmebild schief? Jeder Tipp dreht es um 90°, auch während der Messung">↻ Bild drehen</button>
       {/if}
       <span class="grow"></span>
       {#if fullscreen && recording}
@@ -449,7 +470,7 @@
       <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕' : '⤢'}<span class="lbl"> {fullscreen ? 'Vollbild beenden' : 'Vollbild'}</span></button>
     </div>
     {#if voice.error}<CopyError text={voice.error} context="Sprachnotiz" />{/if}
-    <div class="image" style:--ar={viewAspect} ondblclick={() => !tool && toggleFullscreen()} role="presentation">
+    <div class="image" style:--ar={viewAspect} ondblclick={() => !tool && !aligning && toggleFullscreen()} role="presentation">
       <Viewer
         {frame}
         {stats}
@@ -461,6 +482,10 @@
         rotate={false}
         {turn}
         camera={camOverlay}
+        stage={aligning ? stage : 1}
+        ongesture={aligning ? camGesture : null}
+        onpinch={camOverlay ? camGesture : null}
+        onfade={camOverlay ? fadeBy : null}
         {showSpots}
         bind:renderer
         regions={regionViews}
@@ -498,6 +523,7 @@
         <button onclick={() => adjust({ k: 1.02 })} title="Kamerabild kleiner">−</button>
         <button onclick={() => adjust({ rot: 0.5 })} title="Kamerabild gegen den Uhrzeigersinn drehen">↺</button>
         <button onclick={() => adjust({ rot: -0.5 })} title="Kamerabild im Uhrzeigersinn drehen">↻</button>
+        <button class:active={aligning} onclick={toggleAligning} title="Kamerabild im Bild mit Maus oder Finger zurechtziehen">✥ Ziehen</button>
         <button onclick={() => alignNow('full')} disabled={camera.busy || !frame} title="Automatisch ausrichten">
           {camera.busy ? '…' : 'Auto'}
         </button>
@@ -518,6 +544,25 @@
     {/if}
     {#if !expert && !fullscreen}
       <div class="simple">
+        {#if aligning}
+          <div class="alignbar">
+            <p class="hint">
+              <b>Kamerabild mit dem Finger oder der Maus auf das Wärmebild schieben.</b><br />
+              Größer, kleiner, drehen: zwei Finger (Maus: Rad, Umschalt + ziehen). Der weiße Rahmen ist das Wärmebild.
+            </p>
+            <div class="actions">
+              <button onclick={() => alignNow('full')} disabled={camera.busy}>{camera.busy ? 'Suche …' : 'Automatisch'}</button>
+              <button class="primary done" onclick={() => (aligning = false)}>✓ Passt so</button>
+            </div>
+            {#if camera.note}<p class="hint">{camera.note}</p>{/if}
+          </div>
+        {:else if camera.status === 'on' && frame}
+          <button onclick={toggleAligning}>✥ Kamerabild ausrichten</button>
+          <p class="hint">Rechts im Bild hoch/runter wischen: Kamerabild ↔ Wärmebild · Zwei Finger: Kamerabild zurechtrücken</p>
+        {:else if cameraSupported() && camera.status !== 'starting'}
+          <button onclick={startCamera}>📷 Kamerabild einschalten</button>
+          {#if camera.error}<p class="hint">{camera.error}</p>{/if}
+        {/if}
         {#if !recording}
           <button class="big start" onclick={simpleStart} disabled={!status?.camera.connected || starting}>
             <span class="icon">●</span> Messung starten
@@ -530,7 +575,7 @@
           {:else if status?.camera.connected}
             <p class="hint">
               Antippen und losgehen. Kamerabild{voiceSupported() && voice.auto ? ', Ton' : ''} und Sensoren werden mitgespeichert.
-              Alles Weitere (Messpunkte, Beschriftung, Ausrichtung) geht hinterher in der Auswertung.
+              Alles Weitere (Messpunkte, Beschriftung, Transkription) geht hinterher in der Auswertung.
             </p>
           {/if}
         {:else}
@@ -540,7 +585,7 @@
           </div>
           <div class="actions">
             <button class="big" onclick={quickMark} title="Diesen Moment markieren (Taste M)">📍 Markieren</button>
-            <button class="big" onclick={snapshot} title="Foto speichern (Taste P)">📷 Foto</button>
+            <button class="big" onclick={snapshot} disabled={aligning} title="Foto speichern (Taste P)">📷 Foto</button>
             <button class="big stop" onclick={stopSession}>■ Beenden</button>
           </div>
           {#if markers.length}<p class="hint">Zuletzt: {markers[0].label} um {fmtTime(markers[0].time_ms)}</p>{/if}
@@ -913,6 +958,14 @@
     flex-wrap: wrap;
     justify-content: center;
   }
+  .simple .alignbar {
+    display: grid;
+    gap: 8px;
+    justify-items: center;
+  }
+  .simple .alignbar .done {
+    width: auto;
+  }
   .simple .stop {
     background: #3a1d1f;
     border-color: var(--danger, #e5484d);
@@ -988,6 +1041,10 @@
     .view:not(.fs) .readouts :global(b) {
       font-size: 13px;
     }
+  }
+  .toolbar .turn {
+    font-weight: 600;
+    padding: 9px 14px;
   }
   .toolbar .voice.active {
     background: var(--red);

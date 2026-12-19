@@ -16,7 +16,8 @@ import { loadCameraPic, type CameraPic } from './camrec.svelte'
 import { kindLabel } from './format'
 import type { OcrResult } from './ocr.svelte'
 import { compose, invert, toSensor, uvAffine, viewSize, type Orient } from './orient'
-import { lut } from './palettes'
+import { sessionRange } from './colorrange'
+import { cssGradient, lut } from './palettes'
 import { toC, type Frame } from './protocol'
 import type { Transcript } from './transcribe.svelte'
 import { zip, type ZipEntry } from './zip'
@@ -65,10 +66,12 @@ async function jpeg(c: OffscreenCanvas, q = 0.88) {
 }
 
 /** Thermal frame in colour, upright, with a caption line. */
-function thermal(f: Frame, o: Orient, palette: string) {
+/** range: the same for all pictures of the report, so their colours compare. */
+function thermal(f: Frame, o: Orient, palette: string, range: { lo: number; hi: number } | null) {
   const [vw, vh] = viewSize(f.width, f.height, o)
   const sorted = Uint16Array.from(f.raw).sort()
-  const lo = sorted[Math.floor(sorted.length * 0.01)], hi = Math.max(lo + 1, sorted[Math.floor(sorted.length * 0.99)])
+  const lo = range?.lo ?? sorted[Math.floor(sorted.length * 0.01)]
+  const hi = range?.hi ?? Math.max(lo + 1, sorted[Math.floor(sorted.length * 0.99)])
   const pal = lut(palette)
   const img = new ImageData(vw, vh)
   for (let y = 0; y < vh; y++)
@@ -218,6 +221,7 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
   const { meta } = r
   const files: ZipEntry[] = []
   const ms = moments(r)
+  const range = sessionRange(r.timeline)
   // Pictures of the key moments.
   for (const [i, m] of ms.entries()) {
     r.onProgress(`Bilder: ${i + 1} von ${ms.length} …`)
@@ -226,7 +230,7 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
     m.t = f.timeMs
     const o = r.orientAt(f.seq)
     const base = `bilder/${pad(i + 1)}-${slug(m.title)}`
-    const th = thermal(f, o, r.palette)
+    const th = thermal(f, o, r.palette, range)
     m.caption = `${clock(f.timeMs)} · ${since(f.timeMs, meta.started_ms)} · min ${th.min.toFixed(1)} °C · max ${th.max.toFixed(1)} °C`
     const big = new OffscreenCanvas(th.vw * SCALE, th.vh * SCALE)
     const bctx = big.getContext('2d')!
@@ -282,6 +286,8 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
     h += `</table>`
   } else h += `<p>Keine Markierungen, kein Ton, kein Text erkannt.</p>`
   h += `<h2>Bilder</h2>`
+  if (range)
+    h += `<p class="sub">Gleiche Farben in allen Bildern: ${toC(range.lo).toFixed(1)} °C <span style="display:inline-block;width:180px;height:12px;vertical-align:middle;border-radius:3px;background:${cssGradient(r.palette).replace('to top', 'to right')}"></span> ${toC(range.hi).toFixed(1)} °C</p>`
   for (const [i, m] of ms.entries()) {
     if (!m.files) continue
     h += `<div class="moment" id="m${i + 1}"><b>${i + 1}. ${esc(m.title)}</b><div class="sub">${esc(m.caption ?? '')}</div><div class="imgs">${img(m.files.thermal, 'Wärmebild')}${img(m.files.overlay, 'Überlagert')}${img(m.files.camera, 'Kamerabild')}</div></div>`
@@ -307,6 +313,7 @@ export async function buildReport(r: ReportInput): Promise<Blob> {
   md += `Zeiten: Uhrzeit (Minute seit Beginn). Alle Zeitstempel in daten/ sind ms seit 1970 auf derselben Uhr.\n\n`
   for (const e of ev) md += `- ${clock(e.t)} (${since(e.t, meta.started_ms)}) **${e.kind}:** ${e.text}${e.moment?.files ? ` → Bild ${ms.indexOf(e.moment) + 1}` : ''}\n`
   md += `\n## Bilder\n\n`
+  if (range) md += `Farbskala in allen Bildern gleich: ${toC(range.lo).toFixed(1)} … ${toC(range.hi).toFixed(1)} °C.\n\n`
   for (const [i, m] of ms.entries()) {
     if (!m.files) continue
     md += `### ${i + 1}. ${m.title}\n\n${m.caption}\n\n`

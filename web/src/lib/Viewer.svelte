@@ -5,6 +5,7 @@
   import { lut, cssGradient } from './palettes'
   import { toC, type Frame, type Stats } from './protocol'
   import type { Region } from './regions'
+  import type { Gesture } from './realign'
   import type { Snippet } from 'svelte'
 
   export interface RegionView extends Region {
@@ -35,6 +36,14 @@
     onselect?: (id: string | null) => void
     /** Hide the colour scale (e.g. in the game). */
     scale?: boolean
+    /** More than 1: zoomed out, the camera picture also shows around the thermal image. */
+    stage?: number
+    /** Set while aligning: the camera picture is dragged, zoomed (wheel, two fingers) and turned. */
+    ongesture?: ((g: Gesture) => void) | null
+    /** Two fingers move, zoom and turn the camera picture at any time. */
+    onpinch?: ((g: Gesture) => void) | null
+    /** Swiping up/down in the right half fades: called with the change, −1..1. */
+    onfade?: ((by: number) => void) | null
     children?: Snippet
   }
   let {
@@ -56,6 +65,10 @@
     oncreate,
     onselect,
     scale = true,
+    stage = 1,
+    ongesture = null,
+    onpinch = null,
+    onfade = null,
     children,
   }: Props = $props()
 
@@ -79,7 +92,7 @@
   const o = $derived(orient(flip, rotate, turn))
 
   $effect(() => {
-    if (renderer && frame) renderer.draw(frame.raw, frame.width, frame.height, lo, hi, smooth, o, camera)
+    if (renderer && frame) renderer.draw(frame.raw, frame.width, frame.height, lo, hi, smooth, o, camera, stage)
   })
 
   // Sensor size, and size of the image as shown (swapped when turned by 90°).
@@ -105,12 +118,98 @@
 
   let drag = $state<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null)
 
+  // Aligning: one finger or the mouse moves, two fingers also zoom and turn,
+  // Shift + drag turns, the wheel zooms.
+  const fingers = new Map<number, [number, number]>()
+  /** Pointer in pixels of the thermal image on screen. */
+  function stagePoint(e: MouseEvent): { at: [number, number]; w: number; h: number } {
+    const r = wrap.getBoundingClientRect()
+    const gw = r.width / stage, gh = r.height / stage
+    return { at: [e.clientX - r.left - (r.width - gw) / 2, e.clientY - r.top - (r.height - gh) / 2], w: gw, h: gh }
+  }
+  function gestureMove(e: PointerEvent) {
+    const was = fingers.get(e.pointerId)
+    if (!was) return
+    const { at, w: gw, h: gh } = stagePoint(e)
+    fingers.set(e.pointerId, at)
+    const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1]
+    if (other) {
+      // The resting finger is the pivot: what is under both fingers stays there.
+      const a = [was[0] - other[0], was[1] - other[1]], b = [at[0] - other[0], at[1] - other[1]]
+      const la = Math.hypot(a[0], a[1]), lb = Math.hypot(b[0], b[1])
+      if (la < 10 || lb < 10) return
+      ;(ongesture ?? onpinch)?.({ w: gw, h: gh, at: other, k: lb / la, rot: Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) })
+    } else if (e.shiftKey) {
+      const c: [number, number] = [gw / 2, gh / 2]
+      const a = [was[0] - c[0], was[1] - c[1]], b = [at[0] - c[0], at[1] - c[1]]
+      ongesture?.({ w: gw, h: gh, at: c, rot: Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) })
+    } else ongesture?.({ w: gw, h: gh, at, by: [at[0] - was[0], at[1] - was[1]] })
+  }
+  function onWheel(e: WheelEvent) {
+    if (!ongesture) return
+    e.preventDefault()
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : 1)
+    ongesture({ ...stagePoint(e), k: Math.exp(-Math.max(-200, Math.min(200, px)) * 0.0008) })
+  }
+
+  // Outside aligning: one finger (or the mouse) in the right half, up or down,
+  // fades; a second finger makes it an alignment until all are lifted.
+  let swipe: { id: number; y: number; x: number; on: boolean } | null = null
+  let fading = $state(false)
+  function liveDown(e: PointerEvent): boolean {
+    if (!onpinch && !onfade) return false
+    if (e.button !== 0 || fingers.size >= 2) return true
+    fingers.set(e.pointerId, stagePoint(e).at)
+    if (fingers.size === 2) {
+      swipe = null
+      fading = false
+      if (onpinch) for (const id of fingers.keys()) wrap.setPointerCapture(id)
+      return true
+    }
+    const r = wrap.getBoundingClientRect()
+    if (onfade && e.clientX > r.left + r.width / 2) swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false }
+    return false
+  }
+  function liveMove(e: PointerEvent): boolean {
+    if (fingers.size === 2) {
+      if (onpinch) gestureMove(e)
+      return true
+    }
+    if (!swipe || swipe.id !== e.pointerId) return false
+    const dy = e.clientY - swipe.y
+    if (!swipe.on) {
+      if (Math.abs(dy) < 8 || Math.abs(dy) < Math.abs(e.clientX - swipe.x)) return false
+      swipe.on = true
+      fading = true
+      wrap.setPointerCapture(e.pointerId)
+    }
+    onfade?.(-dy / (wrap.clientHeight * 0.7))
+    swipe.y = e.clientY
+    return true
+  }
+
   function onMove(e: PointerEvent) {
+    if (ongesture) {
+      hover = null
+      gestureMove(e)
+      return
+    }
+    if (!tool && liveMove(e)) {
+      hover = null
+      return
+    }
     hover = sensorAt(e)
     if (drag && hover) drag = { a: drag.a, b: hover }
   }
 
   function onDown(e: PointerEvent) {
+    if (ongesture) {
+      if (e.button !== 0 || fingers.size >= 2) return
+      wrap.setPointerCapture(e.pointerId)
+      fingers.set(e.pointerId, stagePoint(e).at)
+      return
+    }
+    if (!tool && liveDown(e)) return
     const p = sensorAt(e)
     if (!p) return
     if (tool) {
@@ -127,7 +226,13 @@
     onselect?.(hit?.id ?? null)
   }
 
-  function onUp() {
+  function release(e: PointerEvent) {
+    fingers.delete(e.pointerId)
+    if (swipe?.id === e.pointerId) swipe = null
+    fading = false
+  }
+  function onUp(e: PointerEvent) {
+    release(e)
     if (!drag || !tool) return
     const { a, b } = drag
     drag = null
@@ -169,9 +274,17 @@
     onpointermove={onMove}
     onpointerdown={onDown}
     onpointerup={onUp}
-    onpointercancel={() => (drag = null)}
-    onpointerleave={() => (hover = null)}
+    onpointercancel={(e) => {
+      drag = null
+      release(e)
+    }}
+    onwheel={onWheel}
+    onpointerleave={(e) => {
+      hover = null
+      if (!wrap.hasPointerCapture(e.pointerId)) release(e)
+    }}
     class:drawing={!!tool}
+    class:aligning={!!ongesture}
     role="img"
     aria-label="Wärmebild"
   >
@@ -181,6 +294,12 @@
     {:else if !frame}
       <div class="overlay-msg">Warte auf Bilddaten …</div>
     {/if}
+    {#if fading && camera}
+      <div class="fader"><span>Kamera</span><div><i style:height="{camera.strength * 100}%"></i></div><span>Wärme</span></div>
+    {/if}
+    {#if stage > 1}
+      <div class="thermal-edge" style:inset="{(1 - 1 / stage) * 50}%"></div>
+    {:else}
     <svg viewBox="0 0 {w} {h}" preserveAspectRatio="none">
       {#if stats && showSpots}
         {@const c = view(stats.center.x, stats.center.y)}
@@ -239,6 +358,7 @@
         >{hoverC.toFixed(1)} °C</span
       >
     {/if}
+    {/if}
   </div>
   {@render children?.()}
   {#if scale}
@@ -271,6 +391,42 @@
     overflow: hidden;
     touch-action: none;
     cursor: crosshair;
+  }
+  .frame.aligning {
+    cursor: move;
+  }
+  .fader {
+    position: absolute;
+    z-index: 2;
+    right: 12px;
+    top: 15%;
+    height: 70%;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    justify-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    text-shadow: 0 0 4px #000, 0 0 4px #000;
+    pointer-events: none;
+  }
+  .fader div {
+    position: relative;
+    width: 10px;
+    border-radius: 5px;
+    background: rgb(0 0 0 / 0.5);
+    outline: 1px solid rgb(255 255 255 / 0.6);
+    overflow: hidden;
+  }
+  .fader i {
+    position: absolute;
+    inset: auto 0 0;
+    background: #fff;
+  }
+  .thermal-edge {
+    position: absolute;
+    outline: 2px solid #fff;
+    pointer-events: none;
   }
   canvas,
   svg {

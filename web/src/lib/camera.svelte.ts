@@ -5,11 +5,12 @@
 // "Nachführen" repeats a small search every few seconds: the offset between the
 // two cameras depends on the distance to the object (parallax).
 
-import { defaultAlign, uvMatrix, type Align } from './align'
+import { defaultAlign, moveAlign, uvMatrix, type Align } from './align'
 import type { AlignJob, AlignResult } from './align.worker'
 import type { CameraOverlay } from './renderer'
 import type { Frame } from './protocol'
 import { orient, quarter, viewSize, type Orient } from './orient'
+import type { Gesture } from './realign'
 import { inAndroidApp } from './save'
 
 /** Long side of the grey image the alignment works on (its camera coordinates). */
@@ -24,6 +25,8 @@ interface Stored {
   gw: number
   gh: number
   score: number
+  /** Set by hand: stays until it is searched for again. */
+  manual?: boolean
 }
 
 const saved = JSON.parse(localStorage.getItem('isotherm.camera') ?? '{}')
@@ -139,7 +142,11 @@ export const cameraVideo = () => (camera.status === 'on' ? video : null)
 let video: HTMLVideoElement | null = null
 let stream: MediaStream | null = null
 
+/** Counts starts and stops: a start overtaken by a stop must not leave the camera running. */
+let cameraRun = 0
+
 export async function startCamera() {
+  if (camera.status === 'starting' || camera.status === 'on') return
   if (!cameraSupported()) {
     camera.status = 'error'
     camera.error = 'Kamera nur über https oder direkt auf dem Gerät (App, localhost) verfügbar'
@@ -148,21 +155,30 @@ export async function startCamera() {
   camera.on = true
   camera.status = 'starting'
   camera.error = ''
+  const run = ++cameraRun
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    const s = await navigator.mediaDevices.getUserMedia({
       audio: false,
       // 4:3 like the thermal sensor; the back camera.
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } },
     })
-    video = document.createElement('video')
-    video.muted = true
-    video.playsInline = true
-    video.srcObject = stream
-    await video.play()
+    if (run !== cameraRun) {
+      s.getTracks().forEach((t) => t.stop())
+      return
+    }
+    stream = s
+    const v = document.createElement('video')
+    video = v
+    v.muted = true
+    v.playsInline = true
+    v.srcObject = s
+    await v.play()
+    if (run !== cameraRun) return
     camera.status = 'on'
     camera.wanted = true
     saveCameraSettings()
   } catch (e) {
+    if (run !== cameraRun) return
     stopCamera()
     camera.status = 'error'
     camera.error =
@@ -178,6 +194,7 @@ export function switchOffCamera() {
 }
 
 export function stopCamera() {
+  cameraRun++
   stream?.getTracks().forEach((t) => t.stop())
   stream = null
   video = null
@@ -293,6 +310,7 @@ export function needsAlign(screenAngle: number) {
  */
 export async function align(frame: Frame, flip: boolean, screenTurn: number, screenAngle: number, kind: 'full' | 'track', upright: boolean) {
   if (camera.busy) return
+  if (kind === 'track' && camera.aligns[String(screenAngle)]?.manual) return
   const img = grabGray()
   if (!img) return
   const o = thermalOrient(flip, screenTurn)
@@ -303,6 +321,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
   let k: 'full' | 'track' | 'quarters' =
     kind === 'track' && (!camera.aligns[key] || (st?.score ?? 0) < MIN_SCORE) ? 'full' : kind
   if (k === 'full' && !camera.mountSure) k = 'quarters'
+  const before = camera.aligns[key]
   camera.busy = true
   try {
     const res = await runAlign({
@@ -314,9 +333,12 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
       o,
       start: st?.align,
       turns: upright && camera.mountSure ? [0] : undefined,
-      learned: camera.kFactor,
+      // Set by hand before: that scale may be just what is wrong, search widely.
+      learned: before?.manual ? null : camera.kFactor,
     })
     const prev = camera.aligns[key]
+    // Moved by hand or reset meanwhile: that counts, not this result.
+    if (prev !== before) return
     let found = res.found
     let accepted = false
     if (k === 'quarters' && res.quarters) {
@@ -374,10 +396,21 @@ export function nudge(frame: Frame, o: Orient, screenAngle: number, d: { x?: num
     cx: a.cx + (d.x ?? 0) * st.gw,
     cy: a.cy + (d.y ?? 0) * st.gh,
   }
-  // A hand-made alignment counts as good, so tracking may refine it.
-  camera.aligns = { ...camera.aligns, [key]: { ...st, align: next, score: Math.max(st.score, GOOD_SCORE) } }
-  if (d.k) learnScale(next, st.gw, st.gh, vw, vh)
+  setByHand(key, st, next, !!d.k, vw, vh)
+}
+
+function setByHand(key: string, st: Stored, next: Align, scaled: boolean, vw: number, vh: number) {
+  camera.aligns = { ...camera.aligns, [key]: { ...st, align: next, score: Math.max(st.score, GOOD_SCORE), manual: true } }
+  if (scaled) learnScale(next, st.gw, st.gh, vw, vh)
   saveCameraSettings()
+}
+
+/** The camera picture was dragged, zoomed or turned right in the image. */
+export function moveCamera(frame: Frame, o: Orient, screenAngle: number, g: Gesture) {
+  const key = String(screenAngle)
+  const [vw, vh] = viewSize(frame.width, frame.height, o)
+  const st = current(key, vw, vh)
+  if (st) setByHand(key, st, moveAlign(st.align, g, vw, vh), (g.k ?? 1) !== 1, vw, vh)
 }
 
 export function resetAlign(screenAngle: number) {

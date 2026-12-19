@@ -1,9 +1,11 @@
 <script lang="ts">
   import CopyError from './CopyError.svelte'
+  import SensorPanel from './SensorPanel.svelte'
   import { camera } from './camera.svelte'
   import { loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
-  import { orientOf, quarter, type Affine, type Orient } from './orient'
-  import { IDENTITY, autoAlign, corrected as withFix, isIdentity, nudge as nudgeFix, rewrite } from './realign'
+  import { orientOf, quarter, type Orient } from './orient'
+  import { IDENTITY, applyFix, autoAlign, corrected as withFix, dragged, makeFix, nudge, rewrite, stageZoom, type Fix, type Gesture } from './realign'
+  import { sessionRange } from './colorrange'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
@@ -124,9 +126,10 @@
       turnBy = typeof a.turnBy === 'number' ? quarter(a.turnBy) : 0
       timeline = await api.timeline(id)
       camIndex = await loadCameraIndex(id).catch(() => null)
-      camFix = IDENTITY
+      camFix = null
       camMsg = ''
       camEdit = false
+      soundError = ''
       if (camIndex) checkOrig(id)
       transcript = null
       ocrResult = null
@@ -380,6 +383,40 @@
     // Sound tracks may be gone now.
     if (tx.deleteAudio && meta?.id === id) markers = (await api.session(id)).markers
   }
+  // Sound tracks can go at any time, with or without a transcript.
+  let soundBusy = $state(false)
+  let soundError = $state('')
+  async function deleteSound(list: Marker[]) {
+    if (!meta || soundBusy || tx.busy || !list.length) return
+    const id = meta.id
+    const open = list.filter((m) => untranscribed.includes(m)).length
+    const what = list.length === 1 ? 'Tonspur' : `${list.length} Tonspuren`
+    const warn = open ? (list.length === 1 ? ' Sie ist noch nicht transkribiert.' : ` ${open} davon sind noch nicht transkribiert.`) : ' Das Transkript bleibt.'
+    if (!confirm(`${what} endgültig löschen?${warn}`)) return
+    soundBusy = true
+    soundError = ''
+    playing = false
+    sound?.pause()
+    soundSrc = ''
+    try {
+      for (const m of list) await store.deleteAudio(id, m.audio!)
+    } catch (e) {
+      soundError = `Tonspur löschen: ${(e as Error).message}`
+    }
+    try {
+      const d = await api.session(id)
+      if (meta?.id === id) {
+        markers = d.markers
+        resolveTracks(id, d.markers)
+      }
+      loadSessions()
+    } catch (e) {
+      soundError ||= (e as Error).message
+    } finally {
+      soundBusy = false
+    }
+  }
+  const hasTranscript = (m: Marker) => !!transcript?.tracks.some((t) => t.start_ms === m.time_ms)
   async function runOcr() {
     if (!meta || !camIndex) return
     const id = meta.id
@@ -415,27 +452,50 @@
   }
 
   // --- overlay afterwards (realign.ts) --------------------------------------------
-  /** Correction not saved yet, on top of the stored transforms. */
-  let camFix = $state<Affine>(IDENTITY)
+  /** New overlay, not saved yet. */
+  let camFix = $state.raw<Fix | null>(null)
   let camEdit = $state(false)
   let camBusy = $state(false)
   let camMsg = $state('')
   let camHasOrig = $state(false)
-  const camDirty = $derived(!isIdentity(camFix))
+  const camDirty = $derived(!!camFix)
+  /** While aligning: zoomed out so far that the whole camera picture shows. */
+  let camStage = $state(1.5)
   async function checkOrig(id: string) {
     camHasOrig = (await store.mediaText(id, 'camera.orig.jsonl').catch(() => null)) !== null
   }
+  /** Every step starts from the overlay as shown now. */
+  function camSet(to: { M: number[]; m: number[] }) {
+    if (!camPic) return
+    camFix = makeFix(camPic.stored, to)
+    camMsg = ''
+  }
   function camNudge(step: { x?: number; y?: number; k?: number; rot?: number }) {
-    if (camPic) camFix = nudgeFix(camFix, camPic.p, step)
+    if (!camPic) return
+    const n = withFix(camPic.p, nudge(IDENTITY, camPic.p, step))
+    camSet({ M: n.a, m: n.b })
+  }
+  function camGesture(g: Gesture) {
+    if (camPic && !camBusy) camSet(dragged(camPic.p, upright, g))
+  }
+  function toggleCamEdit() {
+    camEdit = !camEdit
+    if (!camEdit) return
+    playing = false
+    tool = null
+    if (camStrength < 0.2 || camStrength > 0.8) camStrength = 0.5
+    const p = camPic?.p ?? (frame && camIndex?.get(frame.seq))
+    if (p) camStage = stageZoom(p, upright)
   }
   async function camAuto() {
     if (!camPic || !frame || camBusy) return
     camBusy = true
     camMsg = 'Suche …'
     try {
-      const r = await autoAlign(camPic.img, frame, camPic.p, camFix, upright)
+      const { stored } = camPic
+      const r = await autoAlign(camPic.img, frame, camPic.p, upright)
       if (r.good) {
-        camFix = r.d
+        camFix = makeFix(stored, r.s)
         camMsg = `Gefunden (${Math.round(r.score * 100)} %). Speichern nicht vergessen.`
       } else {
         camMsg = `Keine sichere Übereinstimmung (${Math.round(r.score * 100)} %): ein Bild mit klaren Umrissen wählen oder von Hand justieren.`
@@ -447,7 +507,7 @@
     }
   }
   async function camSave(scope: 'all' | 'from') {
-    if (!meta || !camIndex || !frame) return
+    if (!meta || !camIndex || !frame || !camFix) return
     const id = meta.id
     camBusy = true
     try {
@@ -456,7 +516,7 @@
       if (orig !== null) await store.putFile(id, 'camera.orig.jsonl', orig)
       await store.putFile(id, 'camera.jsonl', rewrite(camIndex, camFix, scope === 'from' ? frame.seq : -Infinity))
       camIndex = await loadCameraIndex(id)
-      camFix = IDENTITY
+      camFix = null
       camHasOrig = true
       camMsg = scope === 'all' ? 'Gespeichert für alle Bilder.' : `Gespeichert ab Bild ${cur + 1}.`
     } catch (e) {
@@ -472,7 +532,7 @@
     if (orig === null) return
     await store.putFile(id, 'camera.jsonl', orig)
     camIndex = await loadCameraIndex(id)
-    camFix = IDENTITY
+    camFix = null
     camMsg = 'Ausrichtung wie aufgenommen wiederhergestellt.'
   }
 
@@ -482,7 +542,7 @@
     if (!frame || !meta || !camShow || !camIndex) return null
     const p = camIndex.get(frame.seq)
     const img = p && camCache.get(`${meta.id}:${frame.seq}`)
-    return p && img ? { p: withFix(p, camFix), img, stored: p } : null
+    return p && img ? { p: applyFix(p, camFix), img, stored: p } : null
   })
 
   // --- display -----------------------------------------------------------------
@@ -517,16 +577,11 @@
       : null,
   )
   let showSpots = $state<boolean>(view.showSpots ?? true)
-  /** frame: per frame (1st/99th percentile); session: fixed over the whole recording. */
-  let rangeMode = $state<'frame' | 'session'>('frame')
-  const lo = $derived(
-    rangeMode === 'session' && timeline?.min.length ? fromC(Math.min(...timeline.min)) : (stats?.p1 ?? fromC(15)),
-  )
-  const hi = $derived(
-    rangeMode === 'session' && timeline?.max.length
-      ? fromC(Math.max(...timeline.max))
-      : Math.max((stats?.p99 ?? fromC(35)), (stats?.p1 ?? 0) + 64),
-  )
+  /** session: one scale for the whole measurement (same colour, same temperature); frame: per frame (1st/99th percentile). */
+  let rangeMode = $state<'frame' | 'session'>('session')
+  const fixedRange = $derived(rangeMode === 'session' ? sessionRange(timeline) : null)
+  const lo = $derived(fixedRange?.lo ?? stats?.p1 ?? fromC(15))
+  const hi = $derived(fixedRange?.hi ?? Math.max(stats?.p99 ?? fromC(35), (stats?.p1 ?? 0) + 64))
 
   // --- regions -------------------------------------------------------------------
   const regionsKey = $derived(JSON.stringify({ r: regions.map(({ kind, x, y, r, w, h, follow }) => ({ kind, x, y, r, w, h, follow })), from, to, corrected }))
@@ -690,7 +745,7 @@
     }
   }
   function snapshot() {
-    if (!renderer || !frame || !stats || !meta) return
+    if (!renderer || !frame || !stats || !meta || (camShow && camEdit)) return
     snapshotPng(renderer, frame, stats, {
       flip,
       rotate: false,
@@ -819,10 +874,10 @@
               {#each palettes as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
             </select>
             <select bind:value={rangeMode} title="Farbbereich">
-              <option value="frame">Bereich je Bild</option>
-              <option value="session">Bereich fest (ganze Messung)</option>
+              <option value="session">Farben fest (ganze Messung)</option>
+              <option value="frame">Farben je Bild (mehr Kontrast)</option>
             </select>
-            <button onclick={snapshot} title="Bild als PNG (Taste P)">Foto</button>
+            <button onclick={snapshot} disabled={camShow && camEdit} title="Bild als PNG (Taste P)">Foto</button>
             <button onclick={toggleFullscreen} title="Vollbild (F)">{fullscreen ? '✕' : '⤢'}</button>
           </div>
           <div class="image">
@@ -839,6 +894,8 @@
               {showSpots}
               bind:renderer
               camera={camOverlay}
+              stage={camShow && camEdit ? camStage : 1}
+              ongesture={camShow && camEdit ? camGesture : null}
               regions={regionViews}
               {selected}
               {tool}
@@ -858,7 +915,7 @@
                 <label class="check" title="Statt Überblenden: Umrisse aus dem Kamerabild auf dem Wärmebild"
                   ><input type="checkbox" bind:checked={camEdges} /> Kanten</label
                 >
-                <button class:active={camEdit} onclick={() => (camEdit = !camEdit)} title="Kamerabild nachträglich ausrichten (von Hand oder automatisch) und speichern"
+                <button class:active={camEdit} onclick={toggleCamEdit} title="Kamerabild nachträglich ausrichten (von Hand oder automatisch) und speichern"
                   >Ausrichten</button
                 >
                 {#if frame}
@@ -872,6 +929,7 @@
             </div>
             {#if camShow && camEdit}
               <div class="camedit" aria-label="Kamerabild ausrichten">
+                <span class="hint"><b>Kamerabild im Bild verschieben:</b> ziehen · Größe: Mausrad oder zwei Finger · Drehen: Umschalt + ziehen oder zwei Finger. Der weiße Rahmen ist das Wärmebild.</span>
                 <div class="nudge">
                   <button onclick={() => camNudge({ x: -0.01 })} disabled={!camPic} title="Kamerabild nach links">←</button>
                   <button onclick={() => camNudge({ y: -0.01 })} disabled={!camPic} title="Kamerabild nach oben">↑</button>
@@ -890,7 +948,7 @@
                   <button onclick={() => camSave('from')} disabled={!camDirty || camBusy} title="Nur dieses und die folgenden Bilder (z. B. nachdem die Kamera verrutscht ist)"
                     >Ab diesem Bild</button
                   >
-                  <button class="ghost" onclick={() => (camFix = IDENTITY)} disabled={!camDirty}>Verwerfen</button>
+                  <button class="ghost" onclick={() => (camFix = null)} disabled={!camDirty}>Verwerfen</button>
                   {#if camHasOrig}
                     <button class="ghost" onclick={camRestore} disabled={camBusy} title="Ausrichtung wie bei der Messung aufgenommen (camera.orig.jsonl)">Wie aufgenommen</button>
                   {/if}
@@ -1023,6 +1081,12 @@
           {/if}
         </section>
 
+        {#if timeline}
+          {#key meta.id}
+            <SensorPanel id={meta.id} time={timeOf(cur)} from={timeline.time_ms[0] ?? meta.started_ms} to={meta.ended_ms ?? timeline.time_ms.at(-1) ?? meta.started_ms + 1} markers={chartMarkers} onseek={seekTime} />
+          {/key}
+        {/if}
+
         <section class="card docs">
           <h3>Dokumentation <small>Ton in Text, Schrift in den Kamerabildern, alles als ein Paket</small></h3>
           <div class="doc-row">
@@ -1046,11 +1110,17 @@
                   <button class="primary" onclick={runTranscribe} disabled={tx.busy || !untranscribed.length}>
                     {tx.busy ? 'Läuft …' : untranscribed.length ? `Transkribieren (${untranscribed.length})` : 'Alles transkribiert'}
                   </button>
+                  {#if audioTracks.length}
+                    <button class="danger" onclick={() => deleteSound(audioTracks)} disabled={tx.busy || soundBusy} title="Auch ohne Transkription möglich; Markierungen und Transkript bleiben"
+                      >🗑 {audioTracks.length === 1 ? 'Tonspur löschen' : `Alle Tonspuren löschen (${audioTracks.length})`}</button
+                    >
+                  {/if}
                 </div>
               {/if}
               {#if tx.status}<p class="hint">{tx.status}</p>{/if}
               {#if tx.busy && tx.progress !== null}<progress value={tx.progress}></progress>{/if}
               {#if tx.error}<CopyError text={tx.error} context="Transkription" />{/if}
+              {#if soundError}<CopyError text={soundError} context="Tonspur" />{/if}
             </div>
             <div>
               <b>Text in den Kamerabildern erkennen</b>
@@ -1116,8 +1186,11 @@
                   <button class="link" onclick={() => seekTime(m.time_ms)}>
                     <time>{fmtDuration(m.time_ms - meta.started_ms)}</time>
                     <span class="kind {m.kind}">{kindLabel[m.kind] ?? m.kind}</span>
-                    {m.label}{#if m.duration_ms}<em> · {fmtDuration(m.duration_ms)}</em>{/if}{#if m.audio_deleted}<em> · Ton gelöscht (transkribiert)</em>{/if}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
+                    {m.label}{#if m.duration_ms}<em> · {fmtDuration(m.duration_ms)}</em>{/if}{#if m.audio_deleted}<em> · Ton gelöscht{hasTranscript(m) ? ' (transkribiert)' : ''}</em>{/if}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
                   </button>
+                  {#if m.audio}
+                    <button class="ghost del-track" onclick={() => deleteSound([m])} disabled={tx.busy || soundBusy} title="Diese Tonspur löschen" aria-label="Diese Tonspur löschen">🗑</button>
+                  {/if}
                 </li>
               {/each}
             </ul>
@@ -1438,6 +1511,7 @@
     gap: 4px;
   }
   .camedit .nudge button {
+    width: auto;
     min-width: 38px;
   }
   .camfade {
@@ -1459,6 +1533,10 @@
   .play-track {
     flex: none;
     min-width: 36px;
+  }
+  .del-track {
+    flex: none;
+    margin-left: auto;
   }
   .markers button.link {
     flex-direction: row;

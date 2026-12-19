@@ -7,7 +7,7 @@
 // new = D ∘ S. One correction for many pictures keeps the small differences
 // the live tracking found between them (distance, parallax).
 
-import { compose, invert, uvAffine, viewSize, type Affine, type Orient } from './orient.ts'
+import { compose, invert, uvAffine, viewSize, type Affine, type Orient, orientOf } from './orient.ts'
 import { uvMatrix, type Align } from './align.ts'
 import type { CameraPic } from './camrec.svelte.ts'
 import type { Frame } from './protocol.ts'
@@ -23,6 +23,71 @@ export function corrected(p: CameraPic, d: Affine): CameraPic {
   if (isIdentity(d)) return p
   const n = compose(d, T(p))
   return { ...p, a: n.M, b: n.m }
+}
+
+/**
+ * A new overlay, found on one picture (the anchor). The thermal camera is fixed
+ * to the phone, so pictures held the same way get exactly this overlay, also
+ * where the automatic had drifted; those held differently get the same change.
+ */
+export interface Fix {
+  /** Transform sensor uv → camera uv of the anchor, as wanted. */
+  s: Affine
+  /** The change against the stored transform of the anchor. */
+  d: Affine
+  o: Orient
+  aspect: number
+}
+
+export function makeFix(stored: CameraPic, s: Affine): Fix {
+  return { s, d: compose(s, invert(T(stored))), o: orientOf(T(stored)), aspect: stored.width / stored.height }
+}
+
+export function applyFix(p: CameraPic, f: Fix | null): CameraPic {
+  if (!f) return p
+  const o = orientOf(T(p))
+  const same = o.turn === f.o.turn && o.flip === f.o.flip && Math.abs(p.width / p.height / f.aspect - 1) < 0.02
+  return same ? { ...p, a: [...f.s.M], b: [...f.s.m] } : corrected(p, f.d)
+}
+
+/** A movement on screen, in view pixels: around `at`, then moved by `by`. */
+export interface Gesture {
+  /** Size of the thermal image on screen. */
+  w: number
+  h: number
+  at: [number, number]
+  by?: [number, number]
+  k?: number
+  /** Clockwise, radians. */
+  rot?: number
+}
+
+/** Transform of a picture after its camera image was moved by g on screen. */
+export function dragged(p: CameraPic, o: Orient, g: Gesture): Affine {
+  const k = g.k ?? 1, c = Math.cos(g.rot ?? 0) * k, sn = Math.sin(g.rot ?? 0) * k
+  const M = [c, (sn * g.w) / g.h, (-sn * g.h) / g.w, c]
+  const x = g.at[0] / g.w, y = g.at[1] / g.h
+  const G = {
+    M,
+    m: [x + (g.by?.[0] ?? 0) / g.w - (M[0] * x + M[2] * y), y + (g.by?.[1] ?? 0) / g.h - (M[1] * x + M[3] * y)],
+  }
+  // What was shown at u is now at G(u): sample at G⁻¹.
+  const V = uvAffine(o)
+  return compose(T(p), compose(invert(V), compose(invert(G), V)))
+}
+
+/** How much wider than the thermal image the view must be to show the whole camera picture. */
+export function stageZoom(p: CameraPic, o: Orient): number {
+  return zoomFor(compose(T(p), invert(uvAffine(o))))
+}
+
+/** The same from the map view uv → camera uv (live overlay). */
+export function zoomFor(cam: Affine): number {
+  const back = invert(cam) // camera uv → view uv
+  let most = 0.5
+  for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]])
+    for (const i of [0, 1]) most = Math.max(most, Math.abs(back.M[i] * u + back.M[i + 2] * v + back.m[i] - 0.5))
+  return Math.min(2.5, Math.max(1.25, most * 2.06))
 }
 
 /**
@@ -74,40 +139,37 @@ function alignOf(s: Affine, o: Orient, gw: number, gh: number, tw: number, th: n
 }
 
 export interface AutoResult {
-  /** New correction for the stored transforms. */
-  d: Affine
+  /** Transform sensor uv → camera uv. */
+  s: Affine
   score: number
   good: boolean
 }
 
 /**
- * Finds the overlay for this frame and picture again: a search over the whole
- * range and a finer one around the current overlay; the better one wins.
+ * Finds the overlay for this frame and picture again: a fine search around the
+ * current overlay (p as shown now) and one from scratch; the better one wins.
  * o: orientation the frame is shown in (camera picture upright).
  */
-export async function autoAlign(img: ImageBitmap, frame: Frame, p: CameraPic, d: Affine, o: Orient): Promise<AutoResult> {
+export async function autoAlign(img: ImageBitmap, frame: Frame, p: CameraPic, o: Orient): Promise<AutoResult> {
   // Loaded here: it brings the live camera state along, not needed for the rest.
   const { runAlign, GOOD_SCORE } = await import('./camera.svelte.ts')
   const g = gray(img)
   const [tw, th] = viewSize(frame.width, frame.height, o)
-  const cur = compose(d, T(p))
   const job = { ...g, raw: frame.raw.slice(), w: frame.width, h: frame.height, o: { ...o } }
-  const start = alignOf(cur, o, g.gw, g.gh, tw, th)
-  const near = await runAlign({ ...job, kind: 'track', start })
-  const wide = await runAlign({ ...job, kind: 'full', turns: [0], learned: start.k / (Math.max(g.gw, g.gh) / Math.max(tw, th)) })
+  const near = await runAlign({ ...job, kind: 'track', start: alignOf(T(p), o, g.gw, g.gh, tw, th) })
+  // Without the current scale: that may be just what is wrong.
+  const wide = await runAlign({ ...job, kind: 'full', turns: [0], learned: null })
   const best = wide.found.score > near.found.score + 0.02 ? wide.found : near.found
   const { A, b } = uvMatrix(best.align, g.gw, g.gh, tw, th)
-  const s = compose({ M: A, m: b }, uvAffine(o)) // sensor uv → camera uv
-  // D' with D'∘S = new.
-  return { d: compose(s, invert(T(p))), score: best.score, good: best.score >= GOOD_SCORE }
+  return { s: compose({ M: A, m: b }, uvAffine(o)), score: best.score, good: best.score >= GOOD_SCORE }
 }
 
-/** camera.jsonl with correction d applied to the pictures from seq `from` to `to`. */
-export function rewrite(index: Map<number, CameraPic>, d: Affine, from = -Infinity, to = Infinity): string {
+/** camera.jsonl with the new overlay for the pictures from seq `from` on. */
+export function rewrite(index: Map<number, CameraPic>, f: Fix, from = -Infinity): string {
   const r6 = (x: number) => Math.round(x * 1e6) / 1e6
   const lines: string[] = []
   for (const p of [...index.values()].sort((a, b) => a.seq - b.seq)) {
-    const n = p.seq >= from && p.seq <= to ? corrected(p, d) : p
+    const n = p.seq >= from ? applyFix(p, f) : p
     lines.push(JSON.stringify({ ...n, a: n.a.map(r6), b: n.b.map(r6) }))
   }
   return lines.join('\n') + '\n'

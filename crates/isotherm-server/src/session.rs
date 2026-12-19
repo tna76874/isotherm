@@ -593,7 +593,7 @@ pub fn append_marker(dir: &Path, m: &Marker) -> io::Result<()> {
 /// with its index `camera.jsonl`). Anything else is refused.
 pub fn media_mime(name: &str) -> Option<&'static str> {
     match name {
-        "camera.jsonl" | "camera.orig.jsonl" => return Some("application/x-ndjson"),
+        "camera.jsonl" | "camera.orig.jsonl" | "sensors.jsonl" => return Some("application/x-ndjson"),
         "transcript.json" | "ocr.json" | "sensors.json" => return Some("application/json"),
         "frames.csv" | "motion.csv" => return Some("text/csv; charset=utf-8"),
         "README.md" => return Some("text/markdown; charset=utf-8"),
