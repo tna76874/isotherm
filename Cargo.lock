@@ -1383,7 +1383,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "isotherm-android"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "isotherm-server",
  "jni",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "isotherm-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "lz4_flex",
  "serde",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "isotherm-server"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -1430,7 +1430,7 @@ dependencies = [
 
 [[package]]
 name = "isotherm-wasm"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "isotherm-core",
  "serde_json",
