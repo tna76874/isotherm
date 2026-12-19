@@ -140,6 +140,8 @@ struct Summary {
     moving_share: Option<f64>,
     gps: bool,
     camera: usize,
+    speech: usize,
+    texts: Vec<String>,
 }
 
 fn frames_csv(dir: &Path, meta: &SessionMeta) -> io::Result<(String, Summary)> {
@@ -190,11 +192,42 @@ fn frames_csv(dir: &Path, meta: &SessionMeta) -> io::Result<(String, Summary)> {
         .collect();
     sum.camera = cams.len();
 
+    // What was said (transcript.json) and text read in the camera pictures (ocr.json).
+    let mut speech: Vec<(u64, u64, String)> = Vec::new();
+    if let Ok(t) = fs::read_to_string(dir.join("transcript.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+            for tr in v["tracks"].as_array().into_iter().flatten() {
+                for sg in tr["segments"].as_array().into_iter().flatten() {
+                    if let (Some(a), Some(b), Some(x)) = (sg["start_ms"].as_u64(), sg["end_ms"].as_u64(), sg["text"].as_str()) {
+                        speech.push((a, b.max(a), x.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    speech.sort_by_key(|x| x.0);
+    sum.speech = speech.len();
+    let mut ocr_at: HashMap<u64, Vec<String>> = HashMap::new();
+    if let Ok(t) = fs::read_to_string(dir.join("ocr.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+            for l in v["lines"].as_array().into_iter().flatten() {
+                if let (Some(seq), Some(x)) = (l["seq"].as_u64(), l["text"].as_str()) {
+                    ocr_at.entry(seq).or_default().push(x.to_string());
+                }
+            }
+            sum.texts = v["texts"].as_array().into_iter().flatten().filter_map(|t| t["text"].as_str().map(str::to_string)).collect();
+        }
+    }
+    let csv_text = |s: &str| {
+        let s = s.replace(['\n', '\r'], " ");
+        if s.contains([',', '"']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+    };
+
     let mut out = String::from(
         "seq,time_ms,t_s,min_c,mean_c,max_c,view_turn,view_flip,screen_angle,\
          camera_heading_deg,camera_elevation_deg,azimuth_deg,pitch_deg,roll_deg,heading_absolute,\
          moving,motion_rms_ms2,steps,pressure_hpa,rel_height_m,floor_est,\
-         light_lx,proximity_cm,air_temp_c,humidity_pct,lat,lon,gps_accuracy_m,camera_pic\n",
+         light_lx,proximity_cm,air_temp_c,humidity_pct,lat,lon,gps_accuracy_m,camera_pic,speech,text_in_picture\n",
     );
     let mut floor = 0i64;
     let (mut fmin, mut fmax) = (0i64, 0i64);
@@ -274,10 +307,12 @@ fn frames_csv(dir: &Path, meta: &SessionMeta) -> io::Result<(String, Summary)> {
             let size = format!("{}x{}", v["width"], v["height"]);
             if dt == 0 { size } else { format!("{size}@{dt:+}ms") }
         });
+        let said = speech.iter().rev().find(|x| x.0 <= t && t <= x.1).map(|x| csv_text(&x.2)).unwrap_or_default();
+        let read = ocr_at.get(&(e.seq as u64)).map(|v| csv_text(&v.join(" | "))).unwrap_or_default();
 
         let _ = writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             e.seq,
             t,
             n(Some((t as f64 - start as f64) / 1000.0), 3),
@@ -307,6 +342,8 @@ fn frames_csv(dir: &Path, meta: &SessionMeta) -> io::Result<(String, Summary)> {
             n(fix.map(|f| f.lon), 7),
             n(fix.and_then(|f| f.acc), 1),
             cam.unwrap_or_default(),
+            said,
+            read,
         );
     }
     if hmin.is_finite() {
@@ -347,6 +384,12 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
     if sum.camera > 0 {
         facts.push(format!("camera picture for {} frames", sum.camera));
     }
+    if sum.speech > 0 {
+        facts.push(format!("{} transcribed speech segments", sum.speech));
+    }
+    if !sum.texts.is_empty() {
+        facts.push(format!("{} texts read in the camera pictures", sum.texts.len()));
+    }
     if !facts.is_empty() {
         let _ = writeln!(s, "\nAt a glance: {}.", facts.join("; "));
     }
@@ -366,6 +409,9 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
         ("camera.jsonl", "One line per frame: its camera picture in `camera.mjpg` (`off`, `len`), size, transform `a`,`b` (cam_uv = A·sensor_uv + b, A column-major, uv 0..1, sensor image unturned), `dt_ms` if it is the picture of a neighbouring frame."),
         ("camera.mjpg", "The camera pictures: JPEG files one after another."),
         ("analysis.json", "Spots and areas placed in the analysis."),
+        ("transcript.json", "What was said, transcribed automatically (Whisper): `tracks[].segments[]` with `start_ms`, `end_ms` (absolute) and `text`. May contain mishearings."),
+        ("ocr.json", "Text read automatically in the camera pictures (Tesseract): `lines[]` per picture (`seq`, `text`, `conf` %, `box` 0..1 of the picture) and `texts[]` (each text once, with all frames it was seen on). May contain misreadings."),
+        ("camera.orig.jsonl", "camera.jsonl as recorded, before the overlay was adjusted in the analysis."),
     ];
     for (f, what) in files {
         if has(f) || *f == "frames.csv" {
@@ -403,13 +449,15 @@ Empty cells: not known (sensor missing or no reading at that time).
 | air_temp_c, humidity_pct | air temperature and humidity, if the device has sensors for it |
 | lat, lon, gps_accuracy_m | last GPS position of the last 30 s |
 | camera_pic | size of this frame's camera picture; `@+40ms`: picture of the frame taken 40 ms later |
+| speech | what was being said at that moment (transcript.json) |
+| text_in_picture | text read in this frame's camera picture (ocr.json), lines separated by ` \| ` |
 
 ## Axes and conventions
 
 - Device axes (motion.csv): x to the right, y to the top, z out of the screen, phone held upright. The back camera looks along −z.
 - `rotation_vector`: quaternion (x, y, z, w) turning device axes into earth axes x east, y north, z up.
 - Thermal frames are stored as the sensor delivers them; `orientation` in session.json / view_turn in frames.csv say how to turn them upright.
-- Typical questions: where was the camera pointing → camera_heading_deg/camera_elevation_deg; which room/floor → floor_est, markers.jsonl (places), steps; was the device held still → moving.
+- Typical questions: what was said / which labels were seen → speech, text_in_picture (or transcript.json, ocr.json); where was the camera pointing → camera_heading_deg/camera_elevation_deg; which room/floor → floor_est, markers.jsonl (places), steps; was the device held still → moving.
 "#,
     );
     s

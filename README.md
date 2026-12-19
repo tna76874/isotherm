@@ -163,6 +163,16 @@ macOS: noch nicht unterstützt.
 
 ## Mess-App
 
+**Aufnehmen (einfache Ansicht, Standard):** Wärmebildkamera anstecken, auf
+**● Messung starten** tippen, losgehen. Kamerabild, Ton (Diktiergerät) und
+Sensoren laufen von selbst mit, gespeichert werden 5 Bilder pro Sekunde.
+Während der Messung gibt es nur drei große Knöpfe: **📍 Markieren**,
+**📷 Foto**, **■ Beenden**. Danach führt **Ansehen und auswerten** direkt
+zur Messung. Alles andere (Messpunkte, Beschriftung, Ausrichtung,
+Transkription, Texterkennung, Bericht) geht hinterher in der Auswertung.
+**Mehr Optionen …** zeigt die vollständige Ansicht (Bezeichnung, Aufnahmerate,
+Messpunkte, Feinjustage, Halo-Korrektur); die App merkt sich die Wahl.
+
 **Live:** Palette, Auto-/fester Bereich, Min/Max, Temperatur unter dem Zeiger.
 **⤢ Vollbild** (Taste `F` oder Doppelklick ins Bild): Bild füllt den
 Bildschirm, Werte schweben darüber.
@@ -188,6 +198,14 @@ dazu Orte, Markierungen (`M`) und Fotos (`P`).
   Teil), verfolgt der Punkt es anhand seines Wärmemusters. Feste Punkte bleiben
   an derselben Bildstelle. Gesetzt wird im Anfangsbild der Auswertung.
 - Punkte, Felder und Bereich werden mit der Messung gespeichert (`analysis.json`).
+- **Kamerabild ausrichten** (unter dem Bild, „Ausrichten“): Kamerabild mit
+  Pfeilen, ＋/－ und ↺/↻ von Hand verschieben, skalieren und drehen oder
+  **Automatisch** am aktuellen Bild ausrichten lassen, dann **Für alle Bilder
+  speichern** oder **Ab diesem Bild** (z. B. nachdem die Kamera verrutscht ist).
+  Gespeichert wird in `camera.jsonl`; die Ausrichtung wie aufgenommen bleibt in
+  `camera.orig.jsonl`, **Wie aufgenommen** stellt sie wieder her.
+- **Dokumentation** (Karte unter dem Bild), siehe
+  [Transkription, Texterkennung, Bericht](#transkription-texterkennung-bericht).
 
 **Kamerabild** (am Handy): In der Android-App startet die Handykamera von
 selbst und liegt unter dem Wärmebild, wahlweise **Überblenden** oder nur die
@@ -489,6 +507,44 @@ Tonspur ab der Stelle ab, an der sie beginnt. Die Tonspuren liegen als
 `voice-<zeit>.ogg/.webm` in der Messung und sind in Rohdaten-Export und Import
 enthalten.
 
+## Transkription, Texterkennung, Bericht
+
+In der Auswertung, Karte **Dokumentation**. Alles läuft auf dem eigenen Gerät
+(auch im Web-Viewer); aus dem Netz kommen nur einmalig die Programme und
+Modelle, die der Browser danach zwischenspeichert. Messdaten werden nicht
+hochgeladen.
+
+- **Gesprochenes transkribieren:** Whisper (transformers.js). Modelle:
+  *Schnell* (≈ 80 MB), *Genau* (≈ 250 MB, empfohlen), *Sehr genau* (≈ 760 MB,
+  für starke Rechner). Mit Grafikkarten-Unterstützung (WebGPU), sonst auf dem
+  Prozessor. Stille wird übersprungen (Whisper erfindet dort sonst Text wie
+  „Untertitel im Auftrag …“). Ergebnis: `transcript.json`, mit absoluten
+  Zeiten, also passend zu den Bildern. Optional **Tonspur danach löschen**:
+  nur nach gespeicherter Transkription; die Markierung bleibt („Ton gelöscht“).
+- **Text in den Kamerabildern erkennen** (Schilder, Typenschilder,
+  Beschriftungen): Tesseract (Deutsch und Englisch) über das *Kamerabild*,
+  nicht das Wärmebild. Damit nicht jedes Bild gelesen werden muss, werden die
+  Bilder zuerst klein gesichtet: gleiche Szenen per Bild-Fingerabdruck
+  zusammengefasst (höchstens 5 s je Szene), je Szene nur das schärfste Bild
+  (bevorzugt volle Auflösung), und nur Bilder mit schriftähnlichen Mustern
+  gehen in die Texterkennung. Unsichere Zeilen werden verworfen, derselbe Text
+  auf vielen Bildern einmal geführt. Ergebnis: `ocr.json` (Zeilen je Bild mit
+  Sicherheit und Lage im Bild, dazu die Texte zusammengefasst).
+- **⤓ Dokumentation (.zip):** das Paket zum Weitergeben:
+  - `Bericht.html` – Kurzfassung, Ablauf (Orte, Markierungen, Gesagtes,
+    gelesene Texte mit Uhrzeit), Bilder der wichtigen Momente (Wärmebild,
+    Kamerabild mit markiertem Text, Überlagerung), das ganze Gesprochene und
+    alle Texte;
+  - `bericht.md` – dasselbe als Markdown, für Agenten und Weiterverarbeitung;
+  - `bilder/` und `daten/` (session.json, markers.jsonl, transcript.json,
+    ocr.json, frames.csv, README.md, …). Die großen Rohdaten (alle Bilder,
+    Ton) gibt es weiterhin über **Rohdaten**.
+
+`frames.csv` bekommt die Spalten `speech` (was in dem Moment gesagt wurde) und
+`text_in_picture` (im Kamerabild gelesen), sobald Transkript bzw. Texte
+gespeichert sind (App und Desktop; im Web-Viewer stehen sie in den JSON-Dateien
+und im Bericht).
+
 ## Messungen im Browser ansehen (Web-Viewer)
 
 **https://tna76874.github.io/isotherm/viewer/**: Messungen ohne Installation
@@ -558,6 +614,8 @@ for _, m in marks.iterrows():
 | POST | `/api/session/start` | `{name, notes, every}` |
 | POST | `/api/session/marker` | `{label, kind, note, sensors?}` |
 | POST | `/api/session/sensors` | beliebiges JSON-Objekt → eine Zeile in `sensors.jsonl` (mit `seq`, `server_ms`) |
+| PUT | `/api/sessions/{id}/files/{name}` | nachträglich schreiben: `camera.jsonl`, `camera.orig.jsonl` (nur einmal), `transcript.json`, `ocr.json`; erneuert `frames.csv`/`README.md` |
+| DELETE | `/api/sessions/{id}/files/voice-….…` | Tonspur löschen (Markierung bleibt mit `audio_deleted`) |
 | POST | `/api/session/motion` | Zeilen `time_ms,sensor,v0,v1,v2,v3,v4,accuracy` → `motion.csv` |
 | POST | `/api/session/motion-info` | JSON: welche Sensoren das Gerät hat → `sensors.json` |
 | POST | `/api/session/orientation` | `{"turn":0-3,"flip":bool}`: Ausrichtung ab dem nächsten Bild |

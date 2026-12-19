@@ -257,7 +257,8 @@ let worker: Worker | null = null
 let jobId = 0
 const pending = new Map<number, (r: AlignResult) => void>()
 
-function run(job: Omit<AlignJob, 'id'>): Promise<AlignResult> {
+/** Runs one alignment job in the worker (also used for stored pictures, realign.ts). */
+export function runAlign(job: Omit<AlignJob, 'id'>): Promise<AlignResult> {
   worker ??= (() => {
     const w = new Worker(new URL('./align.worker.ts', import.meta.url), { type: 'module' })
     w.onmessage = (e: MessageEvent<AlignResult>) => {
@@ -304,7 +305,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
   if (k === 'full' && !camera.mountSure) k = 'quarters'
   camera.busy = true
   try {
-    const res = await run({
+    const res = await runAlign({
       kind: k,
       ...img,
       raw: frame.raw.slice(),

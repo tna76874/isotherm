@@ -106,6 +106,8 @@ export interface Marker {
   sensors?: Record<string, unknown>
   /** Voice note (kind "voice"): file in the session, length. */
   audio?: string
+  /** The sound track was deleted (after transcribing). */
+  audio_deleted?: boolean
   duration_ms?: number
 }
 
@@ -188,6 +190,14 @@ export interface Store {
   mediaSlice(id: string, name: string, off: number, len: number): Promise<ArrayBuffer>
   /** URL to play a media file from. */
   mediaUrl(id: string, name: string): Promise<string>
+  /**
+   * Writes a file of the measurement afterwards: camera.jsonl (adjusted
+   * transform), camera.orig.jsonl (only once: as recorded), transcript.json,
+   * ocr.json. False: not written (camera.orig.jsonl already there).
+   */
+  putFile(id: string, name: string, text: string): Promise<boolean>
+  /** Deletes a sound track; its marker stays with audio_deleted. */
+  deleteAudio(id: string, name: string): Promise<void>
 }
 
 const serverStore: Store = {
@@ -208,7 +218,8 @@ const serverStore: Store = {
   },
   importSession: httpImport,
   async mediaText(id, name) {
-    const r = await fetch(mediaPath(id, name))
+    // Files written afterwards (camera.jsonl, transcript.json): never from the cache.
+    const r = await fetch(mediaPath(id, name), { cache: 'no-store' })
     return r.ok ? r.text() : null
   },
   async mediaSlice(id, name, off, len) {
@@ -217,6 +228,16 @@ const serverStore: Store = {
     return r.arrayBuffer()
   },
   mediaUrl: async (id, name) => mediaPath(id, name),
+  async putFile(id, name, text) {
+    const r = await fetch(mediaPath(id, name), { method: 'PUT', body: text })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(j.error ?? `${name}: HTTP ${r.status}`)
+    return !!j.written
+  },
+  async deleteAudio(id, name) {
+    const r = await fetch(mediaPath(id, name), { method: 'DELETE' })
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}`)
+  },
 }
 
 /** The store in use; the web viewer replaces it before the page starts. */

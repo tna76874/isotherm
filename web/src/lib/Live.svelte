@@ -289,11 +289,41 @@
     api.session(r.id).then((d) => (markers = [...d.markers].reverse().slice(0, 50))).catch(() => {})
   })
 
+  // --- simple mode -----------------------------------------------------------------
+  // Default: one big button. Name, rate, regions, alignment, calibration: all
+  // optional, and can be done in the analysis afterwards. "Mehr Optionen"
+  // shows everything (remembered on this device).
+  let expert = $state(localStorage.getItem('isotherm.expert') === '1')
+  $effect(() => localStorage.setItem('isotherm.expert', expert ? '1' : '0'))
+  onMount(() => {
+    // The phone camera comes along by itself unless it was switched off on purpose.
+    if (!expert && camera.wanted !== false && cameraSupported() && camera.status !== 'on') startCamera()
+  })
+  /** Simple mode: 5 pictures per second are plenty for documenting and keep files small. */
+  const SIMPLE_EVERY = 5
+  let starting = $state(false)
+  async function simpleStart() {
+    if (starting) return
+    starting = true
+    try {
+      await startSession()
+    } finally {
+      starting = false
+    }
+  }
+  let markCount = 0
+  function quickMark() {
+    markCount++
+    addMarker('mark', `Markierung ${markCount}`, place.trim())
+  }
+
   async function startSession() {
     sessionError = ''
     lastStopped = null
+    markCount = 0
     try {
-      const meta = await api.startSession(sessionName, sessionNotes, recordEvery, { ...view })
+      const every = expert ? recordEvery : SIMPLE_EVERY
+      const meta = await api.startSession(sessionName, sessionNotes, every, { ...view })
       markers = []
       resetCamrec()
       startMotion(meta.id)
@@ -365,7 +395,7 @@
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
     if (e.ctrlKey || e.metaKey || e.altKey) return
     const k = e.key.toLowerCase()
-    if (k === 'm') addMark()
+    if (k === 'm') expert ? addMark() : quickMark()
     else if (k === 'p') snapshot()
     else if (k === 'f') toggleFullscreen()
     else if (k === 'escape') tool = null
@@ -381,9 +411,10 @@
 
 <svelte:window onkeydown={onKey} />
 
-<main>
+<main class:simple-main={!expert}>
   <section class="view" class:fs={fullscreen} bind:this={viewEl}>
     <div class="toolbar">
+      {#if expert}
       <div class="seg">
         <button class:active={tool === 'spot'} onclick={() => (tool = tool === 'spot' ? null : 'spot')} title="Messpunkt: ins Bild klicken">
           ⊙ Punkt
@@ -393,6 +424,7 @@
         </button>
       </div>
       {#if tool}<span class="hint">{tool === 'spot' ? 'Ins Bild klicken' : 'Rechteck im Bild aufziehen'} · Esc bricht ab</span>{/if}
+      {/if}
       <span class="grow"></span>
       {#if fullscreen && recording}
         <span class="rec"><i></i> REC {fmtDuration(now - recording.started_ms)}</span>
@@ -410,8 +442,10 @@
           {#if voice.active}🎙 {fmtDuration(now - voice.localStart)}{:else}🎙<span class="lbl"> Ton an</span>{/if}
         </button>
       {/if}
-      <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
-      <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
+      {#if expert}
+        <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
+        <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
+      {/if}
       <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕' : '⤢'}<span class="lbl"> {fullscreen ? 'Vollbild beenden' : 'Vollbild'}</span></button>
     </div>
     {#if voice.error}<CopyError text={voice.error} context="Sprachnotiz" />{/if}
@@ -452,18 +486,18 @@
         </div>
       {/if}
     </div>
-    {#if camera.status === 'on' && !fullscreen && status?.camera.connected && frame}
+    {#if expert && camera.status === 'on' && !fullscreen && status?.camera.connected && frame}
       <!-- Fine alignment right under the image, so the effect is visible while adjusting. -->
       <div class="nudge" aria-label="Kamerabild ausrichten">
         <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
-        <button onclick={() => adjust({ x: -0.01 })} title="Kamerabild nach links">←</button>
-        <button onclick={() => adjust({ y: -0.01 })} title="Kamerabild nach oben">↑</button>
-        <button onclick={() => adjust({ y: 0.01 })} title="Kamerabild nach unten">↓</button>
-        <button onclick={() => adjust({ x: 0.01 })} title="Kamerabild nach rechts">→</button>
+        <button onclick={() => adjust({ x: 0.01 })} title="Kamerabild nach links">←</button>
+        <button onclick={() => adjust({ y: 0.01 })} title="Kamerabild nach oben">↑</button>
+        <button onclick={() => adjust({ y: -0.01 })} title="Kamerabild nach unten">↓</button>
+        <button onclick={() => adjust({ x: -0.01 })} title="Kamerabild nach rechts">→</button>
         <button onclick={() => adjust({ k: 1 / 1.02 })} title="Kamerabild größer">+</button>
         <button onclick={() => adjust({ k: 1.02 })} title="Kamerabild kleiner">−</button>
-        <button onclick={() => adjust({ rot: -0.5 })} title="Kamerabild gegen den Uhrzeigersinn drehen">↺</button>
-        <button onclick={() => adjust({ rot: 0.5 })} title="Kamerabild im Uhrzeigersinn drehen">↻</button>
+        <button onclick={() => adjust({ rot: 0.5 })} title="Kamerabild gegen den Uhrzeigersinn drehen">↺</button>
+        <button onclick={() => adjust({ rot: -0.5 })} title="Kamerabild im Uhrzeigersinn drehen">↻</button>
         <button onclick={() => alignNow('full')} disabled={camera.busy || !frame} title="Automatisch ausrichten">
           {camera.busy ? '…' : 'Auto'}
         </button>
@@ -482,6 +516,40 @@
         <div><span>Spanne</span><b>{((stats.max.raw - stats.min.raw) / 64).toFixed(1)} K</b></div>
       </div>
     {/if}
+    {#if !expert && !fullscreen}
+      <div class="simple">
+        {#if !recording}
+          <button class="big start" onclick={simpleStart} disabled={!status?.camera.connected || starting}>
+            <span class="icon">●</span> Messung starten
+          </button>
+          {#if lastStopped}
+            <div class="saved">
+              ✓ Messung gespeichert.
+              <button class="primary" onclick={() => onopensession?.(lastStopped!)}>Ansehen und auswerten</button>
+            </div>
+          {:else if status?.camera.connected}
+            <p class="hint">
+              Antippen und losgehen. Kamerabild{voiceSupported() && voice.auto ? ', Ton' : ''} und Sensoren werden mitgespeichert.
+              Alles Weitere (Messpunkte, Beschriftung, Ausrichtung) geht hinterher in der Auswertung.
+            </p>
+          {/if}
+        {:else}
+          <div class="running">
+            <span class="rec"><i></i> {fmtDuration(now - recording.started_ms)}</span>
+            {#if voice.active}<span class="hint">🎙 Ton läuft – einfach dazu sprechen</span>{/if}
+          </div>
+          <div class="actions">
+            <button class="big" onclick={quickMark} title="Diesen Moment markieren (Taste M)">📍 Markieren</button>
+            <button class="big" onclick={snapshot} title="Foto speichern (Taste P)">📷 Foto</button>
+            <button class="big stop" onclick={stopSession}>■ Beenden</button>
+          </div>
+          {#if markers.length}<p class="hint">Zuletzt: {markers[0].label} um {fmtTime(markers[0].time_ms)}</p>{/if}
+        {/if}
+        {#if sessionError}<CopyError text={sessionError} context="Messung" />{/if}
+        {#if recording?.error}<CopyError text={recording.error} context="Aufnahme" />{/if}
+        <button class="link-btn more" onclick={() => (expert = true)}>Mehr Optionen …</button>
+      </div>
+    {/if}
     {#if regions.length && !fullscreen}
       <div class="livechart">
         <TimeChart times={chartTimes} series={chartSeries} height={130} clock />
@@ -489,7 +557,9 @@
     {/if}
   </section>
 
+  {#if expert}
   <aside>
+    <button class="link-btn" onclick={() => (expert = false)}>← Einfache Ansicht</button>
     <!-- Measurement ------------------------------------------------------------>
     <details open>
       <summary>Messung</summary>
@@ -801,11 +871,90 @@
 
     {#if server.error}<CopyError text={`Server: ${server.error}`} context="Verbindung" />{/if}
   </aside>
+  {/if}
 </main>
 
 <style>
   .view {
     position: relative;
+  }
+  main.simple-main {
+    grid-template-columns: 1fr;
+  }
+  .simple {
+    display: grid;
+    gap: 10px;
+    justify-items: center;
+    padding: 6px 0 4px;
+  }
+  .simple .big {
+    font-size: 20px;
+    font-weight: 700;
+    padding: 16px 26px;
+    border-radius: 14px;
+    min-height: 60px;
+  }
+  .simple .start {
+    background: var(--danger, #e5484d);
+    border-color: transparent;
+    color: #fff;
+    width: min(100%, 420px);
+    font-size: 22px;
+  }
+  .simple .start:disabled {
+    opacity: 0.45;
+  }
+  .simple .start .icon {
+    margin-right: 6px;
+  }
+  .simple .actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .simple .stop {
+    background: #3a1d1f;
+    border-color: var(--danger, #e5484d);
+    color: #fff;
+  }
+  .simple .running {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+  .simple .running .rec {
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .simple .running .rec i {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--danger, #e5484d);
+    margin-right: 6px;
+    animation: blink 1s steps(2) infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0.2;
+    }
+  }
+  .simple .saved {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .simple .hint {
+    text-align: center;
+    max-width: 560px;
+  }
+  .simple .more {
+    font-size: 13px;
   }
   .image {
     flex: 1;

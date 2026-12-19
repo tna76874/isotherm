@@ -13,6 +13,7 @@ import { listTar, plainName, type TarEntry } from './tar'
 type Req =
   | { op: 'import'; file: File }
   | { op: 'write'; id: string; name: string; text: string }
+  | { op: 'removeFile'; id: string; name: string }
   | { op: 'delete'; id: string }
   | { op: 'timeline'; id: string; max: number }
   | { op: 'frame'; id: string; index: number; raw: boolean }
@@ -213,6 +214,11 @@ async function handle(r: Req, progress: (f: number) => void): Promise<unknown> {
     case 'write': {
       const dir = await (await sessionsDir()).getDirectoryHandle(r.id)
       await writeFile(dir, r.name, new TextEncoder().encode(r.text))
+      return null
+    }
+    case 'removeFile': {
+      const dir = await (await sessionsDir()).getDirectoryHandle(r.id)
+      await dir.removeEntry(r.name).catch(() => {})
       return null
     }
     case 'delete':

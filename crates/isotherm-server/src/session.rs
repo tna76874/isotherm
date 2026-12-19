@@ -593,7 +593,10 @@ pub fn append_marker(dir: &Path, m: &Marker) -> io::Result<()> {
 /// with its index `camera.jsonl`). Anything else is refused.
 pub fn media_mime(name: &str) -> Option<&'static str> {
     match name {
-        "camera.jsonl" => return Some("application/x-ndjson"),
+        "camera.jsonl" | "camera.orig.jsonl" => return Some("application/x-ndjson"),
+        "transcript.json" | "ocr.json" | "sensors.json" => return Some("application/json"),
+        "frames.csv" | "motion.csv" => return Some("text/csv; charset=utf-8"),
+        "README.md" => return Some("text/markdown; charset=utf-8"),
         // Read in pieces (Range), one JPEG each.
         "camera.mjpg" => return Some("application/octet-stream"),
         _ => {}
@@ -744,6 +747,61 @@ fn unpack(input: &mut impl Read, dir: &Path) -> Result<String, ImportError> {
     }
     read_meta(dir).map_err(|e| bad(&format!("session.json unlesbar: {e}")))?;
     Ok(top)
+}
+
+/// Files of a stored session the analysis may write afterwards: the camera
+/// transform (adjusted or aligned again), transcripts and recognised text.
+pub fn writable(name: &str) -> bool {
+    matches!(name, "camera.jsonl" | "camera.orig.jsonl" | "transcript.json" | "ocr.json")
+}
+
+/// Writes one of the `writable` files (whole, via a temporary file).
+/// camera.orig.jsonl only once: it keeps the transform as recorded.
+pub fn write_file(dir: &Path, name: &str, data: &[u8]) -> io::Result<bool> {
+    if !writable(name) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "file not writable"));
+    }
+    let path = dir.join(name);
+    if name == "camera.orig.jsonl" && path.exists() {
+        return Ok(false);
+    }
+    let tmp = dir.join(format!("{name}.tmp"));
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, &path)?;
+    Ok(true)
+}
+
+/// Deletes a sound track (e.g. once it is transcribed). Its marker stays, with
+/// `audio_deleted: true` instead of the file name.
+pub fn delete_voice(dir: &Path, name: &str) -> io::Result<()> {
+    let ok = name.starts_with("voice-") && media_mime(name).is_some();
+    if !ok {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a sound track"));
+    }
+    let markers = dir.join("markers.jsonl");
+    if let Ok(text) = fs::read_to_string(&markers) {
+        let mut out = String::with_capacity(text.len());
+        for line in text.lines() {
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(mut v) if v["audio"].as_str() == Some(name) => {
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("audio");
+                        o.insert("audio_deleted".into(), true.into());
+                    }
+                    out.push_str(&v.to_string());
+                }
+                _ => out.push_str(line),
+            }
+            out.push('\n');
+        }
+        let tmp = dir.join("markers.jsonl.tmp");
+        fs::write(&tmp, out)?;
+        fs::rename(&tmp, &markers)?;
+    }
+    match fs::remove_file(dir.join(name)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Moves the unpacked session into place under a free id.

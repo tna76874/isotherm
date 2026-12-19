@@ -34,7 +34,13 @@ pub fn routes() -> Router<Shared> {
             // A sound track over a whole measurement: opus is ~15 MB per hour.
             post(add_voice).layer(axum::extract::DefaultBodyLimit::max(1 << 30)),
         )
-        .route("/api/sessions/{id}/files/{name}", get(get_media))
+        .route(
+            "/api/sessions/{id}/files/{name}",
+            get(get_media)
+                .put(put_file)
+                .delete(delete_file)
+                .layer(axum::extract::DefaultBodyLimit::max(256 << 20)),
+        )
         .route("/api/session/orientation", post(set_orientation))
         .route("/api/session/motion", post(add_motion))
         .route("/api/session/motion-info", post(set_motion_info))
@@ -456,6 +462,62 @@ async fn add_camera(
 
 /// A media file of a session (with Range requests, so playback can start
 /// anywhere in a long track).
+/// Writes a file of a stored session afterwards (session::writable), then
+/// renews frames.csv / README.md.
+async fn put_file(State(s): State<Shared>, Path((id, name)): Path<(String, String)>, body: axum::body::Bytes) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    if !session::writable(&name) {
+        return err(StatusCode::FORBIDDEN, "file not writable");
+    }
+    if name.ends_with(".json") && serde_json::from_slice::<serde_json::Value>(&body).is_err() {
+        return err(StatusCode::BAD_REQUEST, "invalid JSON");
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        let written = session::write_file(&dir, &name, &body)?;
+        if written && name != "camera.orig.jsonl" {
+            if let Err(e) = crate::derive::write(&dir) {
+                tracing::warn!("frames.csv: {e}");
+            }
+        }
+        Ok::<_, std::io::Error>(written)
+    })
+    .await;
+    match res {
+        Ok(Ok(written)) => Json(serde_json::json!({ "written": written })).into_response(),
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Deletes a sound track of a stored session (session::delete_voice).
+async fn delete_file(State(s): State<Shared>, Path((id, name)): Path<(String, String)>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    {
+        let p = s.pipeline.lock().unwrap();
+        if p.recorder.as_ref().is_some_and(|r| r.meta.id == id) {
+            return err(StatusCode::CONFLICT, "measurement still running");
+        }
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        session::delete_voice(&dir, &name)?;
+        if let Err(e) = crate::derive::write(&dir) {
+            tracing::warn!("frames.csv: {e}");
+        }
+        Ok::<_, std::io::Error>(())
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => err(StatusCode::FORBIDDEN, e),
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn get_media(
     State(s): State<Shared>,
     Path((id, name)): Path<(String, String)>,

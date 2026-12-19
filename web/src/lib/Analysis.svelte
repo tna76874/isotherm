@@ -2,7 +2,8 @@
   import CopyError from './CopyError.svelte'
   import { camera } from './camera.svelte'
   import { loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
-  import { orientOf, quarter, type Orient } from './orient'
+  import { orientOf, quarter, type Affine, type Orient } from './orient'
+  import { IDENTITY, autoAlign, corrected as withFix, isIdentity, nudge as nudgeFix, rewrite } from './realign'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
@@ -15,6 +16,9 @@
   import { snapshotPng } from './snapshot'
   import { saveBlob, saveUrl } from './save'
   import { fmtBytes, fmtDuration, fmtDate, fmtTime, kindLabel } from './format'
+  import { MODELS, loadTranscript, saveTxSettings, transcribeSession, tx, type Transcript } from './transcribe.svelte'
+  import { loadOcr, ocr, ocrSession, type OcrResult } from './ocr.svelte'
+  import { buildReport } from './report'
 
   interface Props {
     sessionId: string | null
@@ -120,6 +124,14 @@
       turnBy = typeof a.turnBy === 'number' ? quarter(a.turnBy) : 0
       timeline = await api.timeline(id)
       camIndex = await loadCameraIndex(id).catch(() => null)
+      camFix = IDENTITY
+      camMsg = ''
+      camEdit = false
+      if (camIndex) checkOrig(id)
+      transcript = null
+      ocrResult = null
+      reportStatus = ''
+      loadDocs(id)
       cur = Math.min(from, Math.max(0, timeline.frames - 1))
       loadedFor = id
       if (regions.length && timeline.frames) runTrack()
@@ -216,15 +228,37 @@
     return () => cancelAnimationFrame(raf)
   })
 
-  function seekTime(t: number) {
-    if (!timeline || !timeline.time_ms.length) return
+  /** Frame index at time t, from the overview (close, not always exact). */
+  function indexAt(t: number) {
+    if (!timeline || !timeline.time_ms.length) return 0
     const ts = timeline.time_ms, ix = timeline.index
     let k = 0
     while (k < ts.length - 1 && ts[k + 1] <= t) k++
     const a = ts[k], b = k + 1 < ts.length ? ts[k + 1] : a
     const ia = ix[k], ib = k + 1 < ix.length ? ix[k + 1] : last
     const f = b > a ? Math.min(1, Math.max(0, (t - a) / (b - a))) : 0
-    cur = Math.round(ia + (ib - ia) * f)
+    return Math.round(ia + (ib - ia) * f)
+  }
+  function seekTime(t: number) {
+    if (!timeline || !timeline.time_ms.length) return
+    cur = indexAt(t)
+  }
+  /** The recorded frame nearest to t (one correction step after the estimate). */
+  async function frameAt(t: number): Promise<Frame | null> {
+    if (!meta) return null
+    const id = meta.id
+    const get = async (i: number) => {
+      const b = await api.frame(id, Math.max(0, Math.min(last, i)), !corrected).catch(() => null)
+      return b ? parseFrame(b) : null
+    }
+    let i = indexAt(t)
+    let f = await get(i)
+    const dt = frames > 1 ? ((meta.ended_ms ?? meta.started_ms) - meta.started_ms) / frames : 0
+    if (f && dt > 0 && Math.abs(f.timeMs - t) > dt) {
+      i += Math.round((t - f.timeMs) / dt)
+      f = (await get(i)) ?? f
+    }
+    return f
   }
   /** Approximate time of frame i, from the overview. */
   function timeOf(i: number) {
@@ -324,13 +358,131 @@
     const f = frame, id = meta?.id
     if (f && id && camShow && camIndex?.has(f.seq) && !camCache.has(`${id}:${f.seq}`)) camFor(id, f.seq).catch(() => {})
   })
+  // --- documentation: transcript, text in pictures, package ------------------------
+  let transcript = $state.raw<Transcript | null>(null)
+  let ocrResult = $state.raw<OcrResult | null>(null)
+  let reportBusy = $state(false)
+  let reportStatus = $state('')
+  let reportError = $state('')
+  const audioTracks = $derived(markers.filter((m) => m.audio))
+  const untranscribed = $derived(audioTracks.filter((m) => !transcript?.tracks.some((t) => t.audio === m.audio)))
+  async function loadDocs(id: string) {
+    const [t, o] = await Promise.all([loadTranscript(id), loadOcr(id)])
+    if (meta?.id !== id) return
+    transcript = t
+    ocrResult = o
+  }
+  async function runTranscribe() {
+    if (!meta) return
+    const id = meta.id
+    const t = await transcribeSession(id, markers)
+    if (t && meta?.id === id) transcript = t
+    // Sound tracks may be gone now.
+    if (tx.deleteAudio && meta?.id === id) markers = (await api.session(id)).markers
+  }
+  async function runOcr() {
+    if (!meta || !camIndex) return
+    const id = meta.id
+    const r = await ocrSession(id, camIndex)
+    if (r && meta?.id === id) ocrResult = r
+  }
+  async function downloadReport() {
+    if (!meta || reportBusy) return
+    reportBusy = true
+    reportError = ''
+    try {
+      const blob = await buildReport({
+        meta,
+        markers,
+        transcript,
+        ocr: ocrResult,
+        camIndex,
+        timeline,
+        analysis: await api.analysis(meta.id).catch(() => ({})),
+        palette,
+        frameAt,
+        orientAt,
+        onProgress: (t) => (reportStatus = t),
+      })
+      await saveBlob(`Dokumentation-${meta.id}.zip`, blob)
+      reportStatus = `Fertig (${fmtBytes(blob.size)}).`
+    } catch (e) {
+      reportError = `Dokumentation: ${(e as Error).message}`
+      reportStatus = ''
+    } finally {
+      reportBusy = false
+    }
+  }
+
+  // --- overlay afterwards (realign.ts) --------------------------------------------
+  /** Correction not saved yet, on top of the stored transforms. */
+  let camFix = $state<Affine>(IDENTITY)
+  let camEdit = $state(false)
+  let camBusy = $state(false)
+  let camMsg = $state('')
+  let camHasOrig = $state(false)
+  const camDirty = $derived(!isIdentity(camFix))
+  async function checkOrig(id: string) {
+    camHasOrig = (await store.mediaText(id, 'camera.orig.jsonl').catch(() => null)) !== null
+  }
+  function camNudge(step: { x?: number; y?: number; k?: number; rot?: number }) {
+    if (camPic) camFix = nudgeFix(camFix, camPic.p, step)
+  }
+  async function camAuto() {
+    if (!camPic || !frame || camBusy) return
+    camBusy = true
+    camMsg = 'Suche …'
+    try {
+      const r = await autoAlign(camPic.img, frame, camPic.p, camFix, upright)
+      if (r.good) {
+        camFix = r.d
+        camMsg = `Gefunden (${Math.round(r.score * 100)} %). Speichern nicht vergessen.`
+      } else {
+        camMsg = `Keine sichere Übereinstimmung (${Math.round(r.score * 100)} %): ein Bild mit klaren Umrissen wählen oder von Hand justieren.`
+      }
+    } catch (e) {
+      camMsg = `Fehler: ${(e as Error).message}`
+    } finally {
+      camBusy = false
+    }
+  }
+  async function camSave(scope: 'all' | 'from') {
+    if (!meta || !camIndex || !frame) return
+    const id = meta.id
+    camBusy = true
+    try {
+      // The transform as recorded stays in camera.orig.jsonl (only written the first time).
+      const orig = await store.mediaText(id, 'camera.jsonl')
+      if (orig !== null) await store.putFile(id, 'camera.orig.jsonl', orig)
+      await store.putFile(id, 'camera.jsonl', rewrite(camIndex, camFix, scope === 'from' ? frame.seq : -Infinity))
+      camIndex = await loadCameraIndex(id)
+      camFix = IDENTITY
+      camHasOrig = true
+      camMsg = scope === 'all' ? 'Gespeichert für alle Bilder.' : `Gespeichert ab Bild ${cur + 1}.`
+    } catch (e) {
+      camMsg = `Nicht gespeichert: ${(e as Error).message}`
+    } finally {
+      camBusy = false
+    }
+  }
+  async function camRestore() {
+    if (!meta) return
+    const id = meta.id
+    const orig = await store.mediaText(id, 'camera.orig.jsonl')
+    if (orig === null) return
+    await store.putFile(id, 'camera.jsonl', orig)
+    camIndex = await loadCameraIndex(id)
+    camFix = IDENTITY
+    camMsg = 'Ausrichtung wie aufgenommen wiederhergestellt.'
+  }
+
   /** The picture of exactly this frame, or nothing. */
   const camPic = $derived.by(() => {
     void camVersion
     if (!frame || !meta || !camShow || !camIndex) return null
     const p = camIndex.get(frame.seq)
     const img = p && camCache.get(`${meta.id}:${frame.seq}`)
-    return p && img ? { p, img } : null
+    return p && img ? { p: withFix(p, camFix), img, stored: p } : null
   })
 
   // --- display -----------------------------------------------------------------
@@ -351,12 +503,12 @@
   })
   /** Quarter turns added by hand, saved with the analysis. */
   let turnBy = $state(0)
-  const upright = $derived.by((): Orient => {
-    const seq = frame?.seq ?? 0
+  function orientAt(seq: number): Orient {
     let o = recorded[0]
     for (const r of recorded) if (r.from_seq <= seq) o = r
     return { flip: o.flip, turn: quarter(o.turn + turnBy) }
-  })
+  }
+  const upright = $derived(orientAt(frame?.seq ?? 0))
   const flip = $derived(upright.flip)
   const turn = $derived(upright.turn)
   const camOverlay = $derived(
@@ -706,6 +858,9 @@
                 <label class="check" title="Statt Überblenden: Umrisse aus dem Kamerabild auf dem Wärmebild"
                   ><input type="checkbox" bind:checked={camEdges} /> Kanten</label
                 >
+                <button class:active={camEdit} onclick={() => (camEdit = !camEdit)} title="Kamerabild nachträglich ausrichten (von Hand oder automatisch) und speichern"
+                  >Ausrichten</button
+                >
                 {#if frame}
                   {@const p = camIndex.get(frame.seq)}
                   <span class="hint cam-info">
@@ -715,6 +870,35 @@
                 {/if}
               {/if}
             </div>
+            {#if camShow && camEdit}
+              <div class="camedit" aria-label="Kamerabild ausrichten">
+                <div class="nudge">
+                  <button onclick={() => camNudge({ x: -0.01 })} disabled={!camPic} title="Kamerabild nach links">←</button>
+                  <button onclick={() => camNudge({ y: -0.01 })} disabled={!camPic} title="Kamerabild nach oben">↑</button>
+                  <button onclick={() => camNudge({ y: 0.01 })} disabled={!camPic} title="Kamerabild nach unten">↓</button>
+                  <button onclick={() => camNudge({ x: 0.01 })} disabled={!camPic} title="Kamerabild nach rechts">→</button>
+                  <button onclick={() => camNudge({ k: 1.02 })} disabled={!camPic} title="Kamerabild größer">+</button>
+                  <button onclick={() => camNudge({ k: 1 / 1.02 })} disabled={!camPic} title="Kamerabild kleiner">−</button>
+                  <button onclick={() => camNudge({ rot: -0.5 })} disabled={!camPic} title="Kamerabild gegen den Uhrzeigersinn drehen">↺</button>
+                  <button onclick={() => camNudge({ rot: 0.5 })} disabled={!camPic} title="Kamerabild im Uhrzeigersinn drehen">↻</button>
+                  <button onclick={camAuto} disabled={!camPic || camBusy} title="Automatisch ausrichten an diesem Bild (Umrisse vergleichen)"
+                    >{camBusy ? '…' : 'Automatisch'}</button
+                  >
+                </div>
+                <div class="nudge">
+                  <button class="primary" onclick={() => camSave('all')} disabled={!camDirty || camBusy}>Für alle Bilder speichern</button>
+                  <button onclick={() => camSave('from')} disabled={!camDirty || camBusy} title="Nur dieses und die folgenden Bilder (z. B. nachdem die Kamera verrutscht ist)"
+                    >Ab diesem Bild</button
+                  >
+                  <button class="ghost" onclick={() => (camFix = IDENTITY)} disabled={!camDirty}>Verwerfen</button>
+                  {#if camHasOrig}
+                    <button class="ghost" onclick={camRestore} disabled={camBusy} title="Ausrichtung wie bei der Messung aufgenommen (camera.orig.jsonl)">Wie aufgenommen</button>
+                  {/if}
+                </div>
+                {#if camMsg}<span class="hint">{camMsg}</span>{/if}
+                {#if camDirty && !camMsg}<span class="hint">Geändert, noch nicht gespeichert.</span>{/if}
+              </div>
+            {/if}
           {/if}
           <div class="transport">
             <button onclick={() => (cur = Math.max(0, cur - 1))} title="Bild zurück (←, Umschalt: 1 s)">⏮︎</button>
@@ -839,6 +1023,86 @@
           {/if}
         </section>
 
+        <section class="card docs">
+          <h3>Dokumentation <small>Ton in Text, Schrift in den Kamerabildern, alles als ein Paket</small></h3>
+          <div class="doc-row">
+            <div>
+              <b>Gesprochenes transkribieren</b>
+              {#if !audioTracks.length && !transcript}
+                <p class="hint">Diese Messung hat keine Tonspur.</p>
+              {:else}
+                <div class="doc-controls">
+                  <select bind:value={tx.model} onchange={saveTxSettings} disabled={tx.busy} title="Whisper-Modell: läuft auf diesem Gerät, wird einmalig heruntergeladen">
+                    {#each MODELS as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+                  </select>
+                  <select bind:value={tx.language} onchange={saveTxSettings} disabled={tx.busy} title="Sprache">
+                    <option value="german">Deutsch</option>
+                    <option value="english">Englisch</option>
+                    <option value={null}>Automatisch</option>
+                  </select>
+                  <label class="check" title="Nur Tonspuren, deren Transkription gespeichert wurde"
+                    ><input type="checkbox" bind:checked={tx.deleteAudio} onchange={saveTxSettings} disabled={tx.busy} /> Tonspur danach löschen</label
+                  >
+                  <button class="primary" onclick={runTranscribe} disabled={tx.busy || !untranscribed.length}>
+                    {tx.busy ? 'Läuft …' : untranscribed.length ? `Transkribieren (${untranscribed.length})` : 'Alles transkribiert'}
+                  </button>
+                </div>
+              {/if}
+              {#if tx.status}<p class="hint">{tx.status}</p>{/if}
+              {#if tx.busy && tx.progress !== null}<progress value={tx.progress}></progress>{/if}
+              {#if tx.error}<CopyError text={tx.error} context="Transkription" />{/if}
+            </div>
+            <div>
+              <b>Text in den Kamerabildern erkennen</b>
+              {#if !camIndex}
+                <p class="hint">Diese Messung hat keine Kamerabilder.</p>
+              {:else}
+                <div class="doc-controls">
+                  <button class="primary" onclick={runOcr} disabled={ocr.busy}>{ocr.busy ? 'Läuft …' : ocrResult ? 'Erneut erkennen' : 'Text erkennen'}</button>
+                  {#if ocr.busy}<button class="ghost" onclick={() => (ocr.cancel = true)}>Abbrechen</button>{/if}
+                </div>
+                <p class="hint">Sichtet alle Bilder, liest aber nur scharfe Bilder neuer Szenen mit Schrift (Schilder, Typenschilder, Beschriftungen).</p>
+              {/if}
+              {#if ocr.status}<p class="hint">{ocr.status}</p>{/if}
+              {#if ocr.busy && ocr.progress !== null}<progress value={ocr.progress}></progress>{/if}
+              {#if ocr.error}<CopyError text={ocr.error} context="Texterkennung" />{/if}
+            </div>
+          </div>
+          {#if transcript?.tracks.length}
+            <details class="doc-list" open>
+              <summary>Gesprochen ({transcript.tracks.reduce((n, t) => n + t.segments.length, 0)} Abschnitte)</summary>
+              <ul>
+                {#each transcript.tracks as t (t.audio)}
+                  {#each t.segments as sg (sg.start_ms)}
+                    <li><button class="link" onclick={() => seekTime(sg.start_ms)}><time>{fmtDuration(sg.start_ms - meta.started_ms)}</time> {sg.text}</button></li>
+                  {/each}
+                {/each}
+              </ul>
+            </details>
+          {/if}
+          {#if ocrResult?.texts.length}
+            <details class="doc-list" open>
+              <summary>Erkannte Texte ({ocrResult.texts.length})</summary>
+              <ul>
+                {#each ocrResult.texts as t (t.text + t.first_ms)}
+                  <li>
+                    <button class="link" onclick={() => seekTime(t.first_ms)}
+                      ><time>{fmtDuration(t.first_ms - meta.started_ms)}</time> „{t.text}“ <em>· {t.seqs.length} Bild{t.seqs.length > 1 ? 'er' : ''} · {t.conf} %</em></button
+                    >
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {:else if ocrResult}
+            <p class="hint">Kein Text erkannt ({ocrResult.read} von {ocrResult.pictures} Bildern gelesen).</p>
+          {/if}
+          <div class="doc-controls">
+            <button class="primary" onclick={downloadReport} disabled={reportBusy}>{reportBusy ? 'Wird erstellt …' : '⤓ Dokumentation (.zip)'}</button>
+            <span class="hint">{reportStatus || 'Bericht (HTML und Markdown) mit Ablauf, Bildern, Gesprochenem und erkannten Texten, dazu die Messdaten.'}</span>
+          </div>
+          {#if reportError}<CopyError text={reportError} context="Dokumentation" />{/if}
+        </section>
+
         <section class="card">
           <h3>Notizen und Markierungen</h3>
           <textarea bind:value={notesDraft} onblur={saveMeta} rows="2" placeholder="Notizen zur Messung …"></textarea>
@@ -852,7 +1116,7 @@
                   <button class="link" onclick={() => seekTime(m.time_ms)}>
                     <time>{fmtDuration(m.time_ms - meta.started_ms)}</time>
                     <span class="kind {m.kind}">{kindLabel[m.kind] ?? m.kind}</span>
-                    {m.label}{#if m.duration_ms}<em> · {fmtDuration(m.duration_ms)}</em>{/if}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
+                    {m.label}{#if m.duration_ms}<em> · {fmtDuration(m.duration_ms)}</em>{/if}{#if m.audio_deleted}<em> · Ton gelöscht (transkribiert)</em>{/if}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
                   </button>
                 </li>
               {/each}
@@ -1132,6 +1396,49 @@
   }
   .dim {
     opacity: 0.45;
+  }
+  .docs .doc-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+  }
+  .doc-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin: 6px 0;
+  }
+  .docs progress {
+    width: 100%;
+  }
+  .doc-list ul {
+    list-style: none;
+    margin: 4px 0;
+    padding: 0;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+  .doc-list li button {
+    text-align: left;
+  }
+  .doc-list time {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    margin-right: 6px;
+  }
+  .camedit {
+    display: grid;
+    gap: 6px;
+    padding: 6px 0;
+  }
+  .camedit .nudge {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .camedit .nudge button {
+    min-width: 38px;
   }
   .camfade {
     display: flex;

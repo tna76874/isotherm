@@ -128,6 +128,31 @@ export const localStore: Store = {
     if (!f) throw new Error(`${name} fehlt`)
     return f.slice(off, off + len).arrayBuffer()
   },
+  async putFile(id, name, text) {
+    if (!['camera.jsonl', 'camera.orig.jsonl', 'transcript.json', 'ocr.json'].includes(name)) throw new Error(`${name}: nicht beschreibbar`)
+    if (name === 'camera.orig.jsonl' && (await fileOf(id, name))) return false
+    await ask({ op: 'write', id, name, text })
+    return true
+  },
+  async deleteAudio(id, name) {
+    if (!/^voice-\d+\.\w+$/.test(name)) throw new Error(`${name}: keine Tonspur`)
+    const text = (await (await fileOf(id, 'markers.jsonl'))?.text()) ?? ''
+    const lines = text.split('\n').map((l) => {
+      try {
+        const m = JSON.parse(l)
+        if (m.audio !== name) return l
+        delete m.audio
+        m.audio_deleted = true
+        return JSON.stringify(m)
+      } catch {
+        return l
+      }
+    })
+    await ask({ op: 'write', id, name: 'markers.jsonl', text: lines.join('\n') })
+    await ask({ op: 'removeFile', id, name })
+    const u = urls.get(`${id}/${name}`)
+    if (u) URL.revokeObjectURL(u), urls.delete(`${id}/${name}`)
+  },
   async mediaUrl(id, name) {
     const key = `${id}/${name}`
     let u = urls.get(key)
