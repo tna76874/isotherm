@@ -50,22 +50,67 @@ landen über die Download-Knöpfe in `Download/Isotherm`.
 > Optional: In Obtainium unter *Einstellungen* ein GitHub-Token eintragen, falls
 > viele Apps von GitHub geprüft werden (GitHub begrenzt anonyme Abfragen).
 
-### Linux als Flatpak (PC, Laptop)
+### Linux als Flatpak (PC, Laptop) – mit automatischen Updates
 
-Aus den [Releases](https://github.com/tna76874/isotherm/releases)
-`isotherm-…-linux-x86_64.flatpak` laden und installieren:
+Einmal einrichten, danach kommen neue Versionen von selbst. Ein Terminal
+öffnen und die drei Befehle der Reihe nach hineinkopieren (jeweils Enter):
 
 ```sh
-flatpak install --user isotherm-*-linux-x86_64.flatpak
-flatpak run io.github.tna76874.isotherm          # Mess-App (auch im Startmenü)
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak remote-add --user --if-not-exists --no-gpg-verify isotherm https://tna76874.github.io/isotherm/repo
+flatpak install --user -y isotherm io.github.tna76874.isotherm
+```
+
+Der erste Befehl ist nötig, weil Isotherm die GNOME-Laufzeit von Flathub
+braucht; ist Flathub schon eingerichtet, passiert dabei nichts. Die
+Installation lädt beim ersten Mal einige Hundert MB (diese Laufzeit) und
+dauert entsprechend.
+
+**Starten:** im Startmenü **Isotherm** (Messen) oder **Wärmespiel**. Im
+Terminal geht auch:
+
+```sh
+flatpak run io.github.tna76874.isotherm          # Mess-App
 flatpak run io.github.tna76874.isotherm game     # Wärmespiel
 ```
 
+**Kamera freigeben** (einmal, braucht das Admin-Passwort), danach die Kamera
+aus- und wieder einstecken:
+
+```sh
+sudo curl -fsSL -o /etc/udev/rules.d/60-isotherm.rules https://raw.githubusercontent.com/tna76874/isotherm/main/packaging/linux/60-isotherm.rules
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+**Updates:** Sobald auf GitHub ein neues Release erscheint (siehe
+[Releases und GitHub einrichten](#releases-und-github-einrichten)), liegt die
+neue Version im Isotherm-Repository. Die Software-Verwaltung (GNOME Software,
+KDE Discover) zeigt und installiert sie wie jedes andere Update. Von Hand im
+Terminal:
+
+```sh
+flatpak update
+```
+
+Erst wenn das Release-Build auf GitHub durchgelaufen ist (Haken unter
+*Actions*), findet `flatpak update` die neue Version.
+
+**Entfernen:** `flatpak uninstall --user io.github.tna76874.isotherm` (Messungen
+bleiben liegen; mit `--delete-data` werden sie mit gelöscht).
+
 Die App hat ihr eigenes Fenster. Messungen liegen unter
 `~/.var/app/io.github.tna76874.isotherm/data/isotherm`, Downloads in
-`~/Downloads/Isotherm`. Für den Kamerazugriff braucht es wie unten die
-udev-Regel (`packaging/linux/60-isotherm.rules`), falls die Kamera nicht schon
-für den angemeldeten Benutzer freigegeben ist.
+`~/Downloads/Isotherm`.
+
+<details><summary>Ohne automatische Updates: einzelne Datei</summary>
+
+Jedes Release enthält auch `isotherm-…-linux-x86_64.flatpak` zum Herunterladen:
+`flatpak install --user isotherm-*-linux-x86_64.flatpak`. So installiert,
+aktualisiert sich die App nicht. Zum Umstieg auf automatische Updates erst
+`flatpak uninstall --user io.github.tna76874.isotherm` (Messungen bleiben),
+dann die drei Befehle oben.
+
+</details>
 
 ### Windows 10/11
 
@@ -264,8 +309,10 @@ make retag                 # letzten Tag auf den aktuellen Commit verschieben, n
 ```
 
 Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für
-zwei Architekturen (x86_64, arm64) und die signierte APK und hängt alles an ein GitHub-Release
-an – dort holt Obtainium die App. Alternativ von Hand unter *Actions → Release
+zwei Architekturen (x86_64, arm64), das Flatpak, die Windows-.exe und die
+signierte APK und hängt alles an ein GitHub-Release an – dort holt Obtainium die
+App. Außerdem veröffentlicht sie das Flatpak-Repository auf GitHub Pages
+(Branch `gh-pages`), aus dem installierte Flatpaks ihre Updates holen. Alternativ von Hand unter *Actions → Release
 → Run workflow* mit einer Versionsnummer.
 
 **Einmalig auf GitHub einzurichten:**
@@ -281,11 +328,17 @@ an – dort holt Obtainium die App. Alternativ von Hand unter *Actions → Relea
    `gh secret set`-Befehle):
    `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
    `ANDROID_KEY_PASSWORD`.
-3. Actions müssen erlaubt sein (*Settings → Actions → General*; bei eigenen
+3. **GitHub Pages für die Flatpak-Updates:** Das erste Release legt den Branch
+   `gh-pages` an (dauert bis nach dem Release-Build). Danach einmal unter
+   *Settings → Pages* bei *Source* „Deploy from a branch“ wählen, Branch
+   `gh-pages`, Ordner `/ (root)`, *Save*. Nach ein, zwei Minuten ist
+   `https://tna76874.github.io/isotherm/` erreichbar, und die Flatpak-Befehle
+   oben funktionieren. Jedes weitere Release aktualisiert das von selbst.
+4. Actions müssen erlaubt sein (*Settings → Actions → General*; bei eigenen
    Repos Standard). Die Schreibrechte für Releases holt sich der Workflow
    selbst (`permissions: contents: write`).
-4. Das Repo sollte öffentlich sein, damit Obtainium ohne Zugangsdaten an die
-   Releases kommt.
+5. Das Repo muss öffentlich sein, damit Obtainium und Flatpak ohne
+   Zugangsdaten an die Releases kommen.
 
 Die CI (`ci.yml`) prüft jeden Push auf `main`: Web-Oberfläche, Rust-Tests und
 dass die Android-Bibliothek kompiliert.

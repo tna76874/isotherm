@@ -12,3 +12,7 @@ android/local.properties
 *.jks
 *.keystore
 android/.kotlin/
+.flatpak-builder/
+flatpak-build/
+flatpak-repo/
+*.flatpak

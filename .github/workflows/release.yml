@@ -1,7 +1,8 @@
 # Builds everything for a release when a tag v* is pushed (or by hand):
 #   - Linux: single-file programs for x86_64 and arm64 (Raspberry Pi with a
 #     64-bit system), with app and game built in
-#   - Linux desktop: Flatpak bundle (own window, WebKitGTK)
+#   - Linux desktop: Flatpak bundle (own window, WebKitGTK), and a Flatpak
+#     repository on GitHub Pages for automatic updates
 #   - Windows: one .exe (own window, WebView2; camera via Media Foundation)
 #   - Android: signed APK, installable and updatable with Obtainium
 # and attaches them to a GitHub release.
@@ -134,6 +135,52 @@ jobs:
           bundle: isotherm-${{ env.VERSION }}-linux-x86_64.flatpak
           # Reuses the runtime download and unchanged modules between releases.
           cache-key: flatpak-builder-${{ hashFiles('packaging/flatpak/*.yml') }}
+      # Flatpak repository for updates: installed once from it (see README),
+      # `flatpak update` and the software centre then fetch each new release.
+      # Only the latest version is kept; that is all an update needs.
+      - name: Update repository
+        run: |
+          if [ ! -f repo/config ]; then
+            rm -rf repo
+            if command -v ostree >/dev/null; then
+              ostree init --mode=archive-z2 --repo=repo
+            else
+              # An empty OSTree repository is just this layout.
+              mkdir -p repo/objects repo/tmp repo/state repo/extensions repo/refs/heads repo/refs/mirrors repo/refs/remotes
+              printf '[core]\nrepo_version=1\nmode=archive-z2\n' > repo/config
+            fi
+            flatpak build-import-bundle repo isotherm-${{ env.VERSION }}-linux-x86_64.flatpak
+          fi
+          flatpak build-update-repo --generate-static-deltas --prune repo
+          mkdir site
+          mv repo site/repo
+          cp packaging/flatpak/pages-index.html site/index.html
+          touch site/.nojekyll
+          du -sh site/repo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-repo
+          path: site
+          include-hidden-files: true
+
+  # Publishes the Flatpak repository on the gh-pages branch, served by GitHub
+  # Pages (Settings → Pages → Branch: gh-pages, once).
+  pages:
+    needs: flatpak
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: flatpak-repo
+          path: site
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: site
+          publish_branch: gh-pages
+          # No history: the branch only ever holds the latest version.
+          force_orphan: true
+          commit_message: Flatpak ${{ env.VERSION }}
 
   android:
     needs: web

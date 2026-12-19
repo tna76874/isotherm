@@ -390,6 +390,27 @@
         </div>
       {/if}
     </div>
+    {#if camera.status === 'on' && !fullscreen}
+      <!-- Fine alignment right under the image, so the effect is visible while adjusting. -->
+      <div class="nudge" aria-label="Kamerabild ausrichten">
+        <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
+        <button onclick={() => adjust({ x: -0.01 })} title="Kamerabild nach links">←</button>
+        <button onclick={() => adjust({ y: -0.01 })} title="Kamerabild nach oben">↑</button>
+        <button onclick={() => adjust({ y: 0.01 })} title="Kamerabild nach unten">↓</button>
+        <button onclick={() => adjust({ x: 0.01 })} title="Kamerabild nach rechts">→</button>
+        <button onclick={() => adjust({ k: 1 / 1.02 })} title="Kamerabild größer">+</button>
+        <button onclick={() => adjust({ k: 1.02 })} title="Kamerabild kleiner">−</button>
+        <button onclick={() => adjust({ rot: -0.5 })} title="Kamerabild gegen den Uhrzeigersinn drehen">↺</button>
+        <button onclick={() => adjust({ rot: 0.5 })} title="Kamerabild im Uhrzeigersinn drehen">↻</button>
+        <button onclick={() => alignNow('full')} disabled={camera.busy || !frame} title="Automatisch ausrichten">
+          {camera.busy ? '…' : 'Auto'}
+        </button>
+        <button class="ghost" onclick={() => resetAlign(sensors.screenAngle)} title="Ausrichtung zurücksetzen">⟲</button>
+        <span class="match" class:good={(camStored?.score ?? 0) >= GOOD_SCORE}>
+          {camStored ? `${Math.round(camStored.score * 100)} %` : '–'}
+        </span>
+      </div>
+    {/if}
     {#if stats}
       <div class="readouts">
         <div><span>Max</span><b class="hot">{toC(stats.max.raw).toFixed(1)} °C</b></div>
@@ -603,18 +624,7 @@
             {#if camera.note}<br />{camera.note}{/if}
             {#if camera.last && !camera.last.accepted}Letzte Suche verworfen ({Math.round(camera.last.score * 100)} %).{/if}
           </p>
-          <div class="nudge">
-            <button onclick={() => adjust({ y: -0.01 })} title="Kamerabild nach oben">↑</button>
-            <button onclick={() => adjust({ x: -0.01 })} title="nach links">←</button>
-            <button onclick={() => adjust({ x: 0.01 })} title="nach rechts">→</button>
-            <button onclick={() => adjust({ y: 0.01 })} title="nach unten">↓</button>
-            <button onclick={() => adjust({ k: 1 / 1.02 })} title="Kamerabild größer">＋</button>
-            <button onclick={() => adjust({ k: 1.02 })} title="Kamerabild kleiner">－</button>
-            <button onclick={() => adjust({ rot: -0.5 })} title="gegen den Uhrzeigersinn">↺</button>
-            <button onclick={() => adjust({ rot: 0.5 })} title="im Uhrzeigersinn">↻</button>
-            <button class="ghost" onclick={() => resetAlign(sensors.screenAngle)}>Zurücksetzen</button>
-          </div>
-          <p class="hint">Die Ausrichtung wird je Handylage gespeichert und mit Messungen, Markierungen und Fotos abgelegt.</p>
+          <p class="hint">Feinjustieren mit den Knöpfen direkt unter dem Bild. Die Ausrichtung wird je Handylage gespeichert und mit Messungen, Markierungen und Fotos abgelegt.</p>
         {/if}
       {/if}
     </details>
@@ -760,11 +770,24 @@
   .nudge {
     display: flex;
     flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
     gap: 4px;
-    margin: 6px 0;
+    margin: 6px 0 0;
   }
   .nudge button {
-    min-width: 36px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 4px 6px;
+  }
+  .nudge .match {
+    font-size: 12px;
+    min-width: 40px;
+    text-align: center;
+    color: var(--muted);
+  }
+  .nudge .match.good {
+    color: var(--ok);
   }
   .slider {
     display: grid;

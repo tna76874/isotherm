@@ -10,6 +10,7 @@ import type { AlignJob, AlignResult } from './align.worker'
 import type { CameraOverlay } from './renderer'
 import type { Frame } from './protocol'
 import { orient, quarter, viewSize, type Orient } from './orient'
+import { inAndroidApp } from './save'
 
 /** Long side of the grey image the alignment works on (its camera coordinates). */
 const GRAY_LONG = 320
@@ -28,6 +29,15 @@ interface Stored {
 const saved = JSON.parse(localStorage.getItem('isotherm.camera') ?? '{}')
 // Before the mounting turn existed, "180° drehen" was a view setting.
 const oldView = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
+
+/**
+ * On a phone the thermal camera hangs below it (plugged in, lens to the
+ * back), so its image is sideways: the app starts with a quarter turn and the
+ * alignment only fine-tunes. Settings from before (0°, possibly recognised
+ * wrongly) are replaced once; ↻ next to the image turns further.
+ */
+const MOUNT_VERSION = 2
+const appDefault = inAndroidApp() && saved.mountVersion !== MOUNT_VERSION
 
 export const camera = $state<{
   on: boolean
@@ -62,10 +72,10 @@ export const camera = $state<{
   track: saved.track ?? true,
   busy: false,
   last: null,
-  aligns: saved.aligns ?? {},
+  aligns: appDefault ? {} : (saved.aligns ?? {}),
   wanted: saved.wanted ?? null,
-  mount: saved.mount ?? (oldView.rotate ? 2 : 0),
-  mountSure: saved.mountSure ?? false,
+  mount: appDefault ? 1 : (saved.mount ?? (oldView.rotate ? 2 : 0)),
+  mountSure: appDefault ? true : (saved.mountSure ?? false),
   note: '',
 })
 
@@ -94,6 +104,7 @@ export function saveCameraSettings() {
       wanted: camera.wanted,
       mount: camera.mount,
       mountSure: camera.mountSure,
+      mountVersion: MOUNT_VERSION,
     }),
   )
 }

@@ -50,4 +50,6 @@ modules:
           - android
           - .flatpak-builder
           - flatpak-build
+          - flatpak-repo
+          - isotherm.flatpak
           - data
