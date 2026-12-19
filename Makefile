@@ -231,7 +231,7 @@ keystore: ## Android-Signierschlüssel einmalig erzeugen (für GitHub-Secrets)
 
 .PHONY: bump
 bump: ## Version erhöhen, committen, taggen: make bump [BUMP=patch|minor|major]
-	@test -z "$$(git status --porcelain)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
+	@test -z "$$(git status --porcelain --untracked-files=no)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
 	@last=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0); \
 	set -- $$(echo "$${last#v}" | tr '.-' '  '); ma=$${1:-0}; mi=$${2:-0}; pa=$${3:-0}; \
 	case "$(BUMP)" in \
@@ -259,7 +259,7 @@ release: ## Branch und Release-Tag pushen (Standard: Tag des letzten bump) – b
 
 .PHONY: retag
 retag: ## Bestehenden Tag auf den aktuellen Commit setzen und neu pushen (Standard: letzter Tag, sonst TAG=v1.2.3)
-	@test -z "$$(git status --porcelain)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
+	@test -z "$$(git status --porcelain --untracked-files=no)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
 	@tag="$(TAG)"; [ -n "$$tag" ] || tag=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null); \
 	case "$$tag" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) Kein Versions-Tag gefunden: TAG=v1.2.3 angeben.\n" >&2; exit 1;; esac; \
 	old=$$(git rev-parse --short "$$tag^{commit}" 2>/dev/null || echo neu); \
