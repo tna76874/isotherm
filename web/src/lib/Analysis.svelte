@@ -7,7 +7,7 @@
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
   import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
-  import { api, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { api, importSession, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
@@ -36,6 +36,26 @@
     loadSessions()
     poll()
   })
+
+  // --- import (.tar from "Rohdaten", e.g. phone → PC) ---------------------------
+  let importInput = $state<HTMLInputElement | null>(null)
+  let importing = $state<{ name: string; progress: number } | null>(null)
+  let importError = $state('')
+  async function importFile(file: File | undefined) {
+    if (!file) return
+    importError = ''
+    importing = { name: file.name, progress: 0 }
+    try {
+      const id = await importSession(file, (f) => importing && (importing.progress = f))
+      await loadSessions()
+      onselect(id)
+    } catch (e) {
+      importError = (e as Error).message
+    } finally {
+      importing = null
+      if (importInput) importInput.value = ''
+    }
+  }
   const recordingId = $derived(server.status?.recording?.id ?? null)
   const shown = $derived(
     sessions.filter((s) => {
@@ -444,6 +464,19 @@
       <input type="search" bind:value={filter} placeholder="Messungen durchsuchen …" />
       <button class="ghost" onclick={loadSessions} title="Aktualisieren">↻</button>
     </div>
+    <div class="import">
+      <button onclick={() => importInput?.click()} disabled={!!importing} title="Rohdaten-Datei (.tar) einer Messung von einem anderen Gerät übernehmen">
+        ⤒ Messung importieren
+      </button>
+      <input bind:this={importInput} type="file" accept=".tar,application/x-tar" hidden onchange={(e) => importFile(e.currentTarget.files?.[0])} />
+      {#if importing}
+        <div class="import-progress">
+          <span>{importing.progress < 1 ? `Lade ${importing.name} … ${Math.round(importing.progress * 100)} %` : 'Entpacke …'}</span>
+          <progress max="1" value={importing.progress}></progress>
+        </div>
+      {/if}
+      {#if importError}<CopyError text={importError} context="Import" />{/if}
+    </div>
     <ul>
       {#each shown as s (s.id)}
         <li class:active={s.id === sessionId}>
@@ -454,7 +487,7 @@
           </button>
         </li>
       {:else}
-        <li class="empty">{sessions.length ? 'Keine Treffer.' : 'Noch keine Messungen. Im Live-Tab „Messung starten“.'}</li>
+        <li class="empty">{sessions.length ? 'Keine Treffer.' : 'Noch keine Messungen. Im Live-Tab „Messung starten“ oder oben eine Messung importieren.'}</li>
       {/each}
     </ul>
     <footer>
@@ -693,6 +726,20 @@
     display: flex;
     gap: 6px;
     padding: 10px;
+  }
+  .import {
+    display: grid;
+    gap: 6px;
+    padding: 0 10px 10px;
+  }
+  .import-progress {
+    display: grid;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .import-progress progress {
+    width: 100%;
   }
   .list ul {
     list-style: none;

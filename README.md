@@ -369,6 +369,15 @@ und in `dropped` gezählt; das Livebild läuft weiter.
 Formatdetails: `crates/isotherm-core/src/record.rs` (Aufnahme),
 `flatfield.rs` (Kalibrierung), `lib.rs` (`wire`, WebSocket-Paket).
 
+## Messungen auf ein anderes Gerät bringen
+
+In der Messung **„⤓ Rohdaten“** laden (eine `.tar`-Datei mit allen Rohdaten),
+die Datei auf das andere Gerät bringen und dort unter **Messungen → „⤒ Messung
+importieren“** auswählen – am PC wie in der Android-App. Die Messung erscheint
+danach in der Liste mit allem, was dazugehört (Markierungen, Halo-Korrektur,
+Kamera-Ausrichtung). Dieselbe Messung ein zweites Mal zu importieren wird
+abgelehnt.
+
 ## Export für Python
 
 ```sh

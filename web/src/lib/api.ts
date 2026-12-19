@@ -120,6 +120,31 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T
 }
 
+/**
+ * Uploads a measurement archive (.tar from "Rohdaten"); XHR for the progress.
+ * Resolves with the new session id.
+ */
+export function importSession(file: File, onProgress: (fraction: number) => void): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest()
+    x.open('POST', '/api/sessions/import')
+    x.setRequestHeader('Content-Type', 'application/x-tar')
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total)
+    x.onload = () => {
+      let body: { id?: string; error?: string } = {}
+      try {
+        body = JSON.parse(x.responseText)
+      } catch {
+        /* not JSON */
+      }
+      if (x.status >= 200 && x.status < 300 && body.id) resolve(body.id)
+      else reject(new Error(body.error ?? `Import fehlgeschlagen (HTTP ${x.status})`))
+    }
+    x.onerror = () => reject(new Error('Verbindung zum Server unterbrochen'))
+    x.send(file)
+  })
+}
+
 export const api = {
   status: () => call<Status>('GET', '/api/status'),
   calibrate: (frames = 100, radius = 6) => call<CalibrationReport>('POST', '/api/calibrate', { frames, radius }),

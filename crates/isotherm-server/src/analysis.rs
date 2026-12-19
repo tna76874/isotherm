@@ -432,7 +432,7 @@ pub fn write_tar(dir: &Path, w: &mut impl Write) -> io::Result<()> {
     w.write_all(&[0u8; 1024])
 }
 
-fn tar_header(name: &str, size: u64) -> [u8; 512] {
+pub(crate) fn tar_header(name: &str, size: u64) -> [u8; 512] {
     let mut h = [0u8; 512];
     let nb = name.as_bytes();
     h[..nb.len().min(100)].copy_from_slice(&nb[..nb.len().min(100)]);

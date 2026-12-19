@@ -12,7 +12,7 @@
 //! ```
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -344,6 +344,8 @@ pub fn list(data: &Path) -> Vec<SessionMeta> {
         .into_iter()
         .flatten()
         .flatten()
+        // Hidden directories are imports still being unpacked.
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
             let mut m = read_meta(&e.path()).ok()?;
             // Running sessions update session.json only now and then.
@@ -396,6 +398,151 @@ pub fn session_dir(data: &Path, id: &str) -> Option<PathBuf> {
     dir.join("session.json").is_file().then_some(dir)
 }
 
+/// Why an import was refused.
+#[derive(Debug)]
+pub enum ImportError {
+    /// The same measurement (same id and start time) is already there.
+    Exists(String),
+    /// Not an Isotherm measurement archive.
+    Invalid(String),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ImportError::Exists(id) => write!(f, "Die Messung {id} ist schon vorhanden."),
+            ImportError::Invalid(m) => write!(f, "Keine Isotherm-Messung: {m}"),
+            ImportError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<io::Error> for ImportError {
+    fn from(e: io::Error) -> Self {
+        ImportError::Io(e)
+    }
+}
+
+/// A plain file or directory name: no paths, nothing hidden.
+fn plain_name(n: &str) -> bool {
+    !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\', ':', '\0'])
+}
+
+fn octal(field: &[u8]) -> Option<u64> {
+    let t = std::str::from_utf8(field).ok()?.trim_matches(|c: char| c == '\0' || c == ' ');
+    if t.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(t, 8).ok()
+}
+
+fn cstr(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+/// Unpacks a measurement archive (as written by the download: one folder with
+/// the session's files) into the sessions folder. It shows up only when
+/// complete; a failed import leaves nothing behind. Returns the session id.
+pub fn import_tar(data: &Path, input: &mut impl Read) -> Result<String, ImportError> {
+    let sessions = sessions_dir(data);
+    fs::create_dir_all(&sessions)?;
+    let tmp = sessions.join(format!(".import-{}-{}", std::process::id(), crate::capture::now_ms()));
+    fs::create_dir_all(&tmp)?;
+    let result = unpack(input, &tmp).and_then(|top| place(&sessions, &tmp, top));
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    result
+}
+
+fn unpack(input: &mut impl Read, dir: &Path) -> Result<String, ImportError> {
+    let bad = |m: &str| ImportError::Invalid(m.to_string());
+    let mut top: Option<String> = None;
+    let mut header = [0u8; 512];
+    loop {
+        match input.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && top.is_some() => break,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(bad("Datei ist leer oder kein tar-Archiv")),
+            Err(e) => return Err(e.into()),
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        if &header[257..262] != b"ustar" && top.is_none() && octal(&header[124..136]).is_none() {
+            return Err(bad("kein tar-Archiv"));
+        }
+        let size = octal(&header[124..136]).ok_or_else(|| bad("beschädigter Eintrag"))?;
+        let mut name = cstr(&header[0..100]);
+        let prefix = cstr(&header[345..500]);
+        if &header[257..262] == b"ustar" && !prefix.is_empty() {
+            name = format!("{prefix}/{name}");
+        }
+        let padded = size.div_ceil(512) * 512;
+        match header[156] {
+            b'0' | 0 => {
+                let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+                let [folder, file] = parts[..] else {
+                    return Err(bad(&format!("unerwarteter Eintrag {name}")));
+                };
+                if !plain_name(folder) || !plain_name(file) {
+                    return Err(bad(&format!("unerlaubter Name {name}")));
+                }
+                match &top {
+                    None => top = Some(folder.to_string()),
+                    Some(t) if t != folder => return Err(bad("mehr als eine Messung im Archiv")),
+                    _ => {}
+                }
+                let mut out = BufWriter::new(File::create(dir.join(file))?);
+                let copied = io::copy(&mut input.by_ref().take(size), &mut out)?;
+                out.flush()?;
+                if copied < size {
+                    return Err(bad("Archiv ist unvollständig (abgebrochener Download?)"));
+                }
+                io::copy(&mut input.by_ref().take(padded - size), &mut io::sink())?;
+            }
+            // Folders, pax headers: nothing to keep.
+            b'5' | b'x' | b'g' => {
+                io::copy(&mut input.by_ref().take(padded), &mut io::sink())?;
+            }
+            t => return Err(bad(&format!("nicht unterstützter Eintrag {name} (Typ {})", t as char))),
+        }
+    }
+    let top = top.ok_or_else(|| bad("keine Dateien im Archiv"))?;
+    if !dir.join("session.json").is_file() {
+        return Err(bad("session.json fehlt"));
+    }
+    read_meta(dir).map_err(|e| bad(&format!("session.json unlesbar: {e}")))?;
+    Ok(top)
+}
+
+/// Moves the unpacked session into place under a free id.
+fn place(sessions: &Path, tmp: &Path, top: String) -> Result<String, ImportError> {
+    let mut meta = read_meta(tmp)?;
+    let mut id = top.clone();
+    let mut n = 1;
+    loop {
+        let target = sessions.join(&id);
+        if !target.exists() {
+            break;
+        }
+        if read_meta(&target).is_ok_and(|o| o.started_ms == meta.started_ms) {
+            return Err(ImportError::Exists(id));
+        }
+        // Another measurement under the same name (same second on two devices).
+        n += 1;
+        id = format!("{top}-{n}");
+    }
+    if meta.id != id {
+        meta.id = id.clone();
+        fs::write(tmp.join("session.json"), serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?)?;
+    }
+    fs::rename(tmp, sessions.join(&id))?;
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +551,83 @@ mod tests {
     fn slugs() {
         assert_eq!(slug("Haus Müller, EG / Küche"), "haus-mueller-eg-kueche");
         assert_eq!(slug("  "), "");
+    }
+
+    fn meta_json(id: &str, started_ms: u64) -> String {
+        format!(
+            r#"{{"format":"isotherm-session/1","id":"{id}","name":"Test","started":"x","started_ms":{started_ms},
+            "ended":null,"ended_ms":null,"camera":{{}},"width":256,"height":192,"raw_to_celsius":"r/64-273.15",
+            "record_every":1,"frames":0,"bytes":0,"dropped":0,"markers":0,"flatfields":[]}}"#
+        )
+    }
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("isotherm-import-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A session folder on "device A", packed like the download.
+    fn archive(id: &str, started_ms: u64) -> Vec<u8> {
+        let src = tmpdir(&format!("src-{id}-{started_ms}")).join(id);
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("session.json"), meta_json(id, started_ms)).unwrap();
+        fs::write(src.join("frames.isr"), vec![7u8; 1000]).unwrap();
+        let mut tar = Vec::new();
+        crate::analysis::write_tar(&src, &mut tar).unwrap();
+        tar
+    }
+
+    fn raw_entry(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut v = crate::analysis::tar_header(name, body.len() as u64).to_vec();
+        v.extend_from_slice(body);
+        v.resize(v.len().div_ceil(512) * 512, 0);
+        v
+    }
+
+    #[test]
+    fn import_round_trip() {
+        let data = tmpdir("rt");
+        let tar = archive("2026-01-01_120000", 1000);
+        let id = import_tar(&data, &mut &tar[..]).unwrap();
+        assert_eq!(id, "2026-01-01_120000");
+        let dir = session_dir(&data, &id).unwrap();
+        assert_eq!(fs::read(dir.join("frames.isr")).unwrap(), vec![7u8; 1000]);
+        assert_eq!(list(&data).len(), 1);
+        // The same measurement again: refused, nothing changes.
+        assert!(matches!(import_tar(&data, &mut &tar[..]), Err(ImportError::Exists(_))));
+        // Another measurement with the same folder name: gets a new id.
+        let other = archive("2026-01-01_120000", 2000);
+        let id2 = import_tar(&data, &mut &other[..]).unwrap();
+        assert_eq!(id2, "2026-01-01_120000-2");
+        assert_eq!(read_meta(&session_dir(&data, &id2).unwrap()).unwrap().id, id2);
+        assert_eq!(list(&data).len(), 2);
+        // No leftovers.
+        assert!(fs::read_dir(sessions_dir(&data)).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
+    }
+
+    #[test]
+    fn import_refuses_bad_archives() {
+        let data = tmpdir("bad");
+        let cases: Vec<Vec<u8>> = vec![
+            raw_entry("../evil/session.json", b"{}"),
+            raw_entry("a/../../x", b"x"),
+            raw_entry("a/b/c", b"x"),
+            raw_entry("a/.hidden", b"x"),
+            [raw_entry("a/session.json", meta_json("a", 1).as_bytes()), raw_entry("b/frames.isr", b"x")].concat(),
+            raw_entry("a/frames.isr", b"x"), // no session.json
+            raw_entry("a/session.json", b"not json"),
+            b"hello, this is not a tar file".to_vec(),
+            Vec::new(),
+        ];
+        for (i, c) in cases.iter().enumerate() {
+            assert!(import_tar(&data, &mut &c[..]).is_err(), "case {i} accepted");
+        }
+        // Cut off in the middle (aborted download).
+        let tar = archive("cut", 5);
+        assert!(import_tar(&data, &mut &tar[..700]).is_err());
+        assert!(list(&data).is_empty());
+        assert!(fs::read_dir(sessions_dir(&data)).unwrap().next().is_none(), "leftovers");
     }
 }

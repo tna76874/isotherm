@@ -29,6 +29,11 @@ pub fn routes() -> Router<Shared> {
         .route("/api/session/marker", post(add_marker))
         .route("/api/session/sensors", post(add_sensors))
         .route("/api/sessions", get(list_sessions))
+        // A measurement can be gigabytes: no body limit.
+        .route(
+            "/api/sessions/import",
+            post(import_session).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route(
             "/api/sessions/{id}",
             get(get_session).patch(patch_session).delete(delete_session),
@@ -348,6 +353,60 @@ async fn delete_session(State(s): State<Shared>, Path(id): Path<String>) -> Resp
             tracing::info!("deleted session {id}");
             Json(json!({ "deleted": id })).into_response()
         }
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Reads a request body as a blocking stream (for unpacking while it arrives).
+struct BodyReader {
+    rx: tokio::sync::mpsc::Receiver<Result<axum::body::Bytes, std::io::Error>>,
+    buf: axum::body::Bytes,
+}
+
+impl std::io::Read for BodyReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        while self.buf.is_empty() {
+            match self.rx.blocking_recv() {
+                Some(Ok(b)) => self.buf = b,
+                Some(Err(e)) => return Err(e),
+                None => return Ok(0),
+            }
+        }
+        let n = out.len().min(self.buf.len());
+        out[..n].copy_from_slice(&self.buf.split_to(n));
+        Ok(n)
+    }
+}
+
+/// Imports a measurement archive (.tar from "Rohdaten"), e.g. from the phone onto the PC.
+async fn import_session(State(s): State<Shared>, body: axum::body::Body) -> Response {
+    use tokio_stream::StreamExt;
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let data = s.data_dir.clone();
+    let job = tokio::task::spawn_blocking(move || {
+        let mut r = std::io::BufReader::with_capacity(256 << 10, BodyReader { rx, buf: Default::default() });
+        let res = session::import_tar(&data, &mut r);
+        // Read to the end so the client is not cut off while still sending.
+        let _ = std::io::copy(&mut r, &mut std::io::sink());
+        res
+    });
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let item = chunk.map_err(std::io::Error::other);
+        let failed = item.is_err();
+        if tx.send(item).await.is_err() || failed {
+            break;
+        }
+    }
+    drop(tx);
+    match job.await {
+        Ok(Ok(id)) => {
+            tracing::info!("imported session {id}");
+            Json(json!({ "id": id })).into_response()
+        }
+        Ok(Err(e @ session::ImportError::Exists(_))) => err(StatusCode::CONFLICT, e),
+        Ok(Err(e @ session::ImportError::Invalid(_))) => err(StatusCode::BAD_REQUEST, e),
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

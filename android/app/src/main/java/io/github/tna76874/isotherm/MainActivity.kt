@@ -10,6 +10,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
+import android.net.Uri
+import android.webkit.ValueCallback
 import android.graphics.Color
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -45,6 +47,10 @@ import kotlin.concurrent.thread
 
 /** Shows the Isotherm web UI served by [ServerService] on the device itself. */
 class MainActivity : Activity() {
+    private companion object {
+        const val REQUEST_FILE = 42
+    }
+
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private var fullscreenView: View? = null
@@ -54,6 +60,9 @@ class MainActivity : Activity() {
     /** WebView requests waiting for an Android permission answer. */
     private var pendingMedia: PermissionRequest? = null
     private var pendingGeo: Pair<String, GeolocationPermissions.Callback>? = null
+
+    /** File picker opened by an <input type="file"> (measurement import). */
+    private var pendingFiles: ValueCallback<Array<Uri>>? = null
 
     /** USB access answered or camera plugged/unplugged: update the start screen. */
     private val usbReceiver = object : BroadcastReceiver() {
@@ -108,6 +117,30 @@ class MainActivity : Activity() {
 
                 override fun onPermissionRequestCanceled(request: PermissionRequest) {
                     if (pendingMedia == request) pendingMedia = null
+                }
+
+                // <input type="file">: the system file picker. Any type, since a .tar
+                // from the downloads often has no proper MIME type.
+                override fun onShowFileChooser(
+                    view: WebView,
+                    callback: ValueCallback<Array<Uri>>,
+                    params: FileChooserParams,
+                ): Boolean {
+                    pendingFiles?.onReceiveValue(null)
+                    pendingFiles = callback
+                    val pick = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*")
+                    return try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(pick, REQUEST_FILE)
+                        true
+                    } catch (e: Exception) {
+                        pendingFiles = null
+                        callback.onReceiveValue(null)
+                        toast("Keine Dateiauswahl verfügbar: ${e.message}")
+                        false
+                    }
                 }
 
                 // GPS for the web UI (navigator.geolocation).
@@ -166,6 +199,16 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         unregisterReceiver(usbReceiver)
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_FILE) {
+            val uri = data?.data
+            pendingFiles?.onReceiveValue(if (resultCode == RESULT_OK && uri != null) arrayOf(uri) else null)
+            pendingFiles = null
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
