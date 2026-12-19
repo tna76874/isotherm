@@ -65,12 +65,14 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          shared-key: linux-${{ matrix.target }}
       - uses: mlugg/setup-zig@v1
         with:
           version: 0.13.0
-      - name: Install cargo-zigbuild
-        run: cargo install cargo-zigbuild --locked
+      # Prebuilt binary instead of compiling it on every run.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - name: Build
         run: cargo zigbuild --release --target ${{ matrix.target }} -p isotherm-server --features embed
       - name: Package
@@ -102,9 +104,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      # Same key as the android job in ci.yml, whose cache from main a tag build can read.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: android
+          shared-key: android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - name: Native library
         run: |
           # The runner image provides the NDK in ANDROID_NDK_ROOT (or under the SDK).
@@ -112,7 +118,6 @@ jobs:
           if [ -z "$ndk" ]; then ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
           echo "NDK: $ndk"
           export ANDROID_NDK_HOME="$ndk" ANDROID_NDK_ROOT="$ndk"
-          cargo install cargo-ndk --locked
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 \
             -o android/app/src/main/jniLibs build --release -p isotherm-android
       - name: Signing key
@@ -136,7 +141,7 @@ jobs:
           ISOTHERM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ISOTHERM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle --no-daemon assembleRelease
+          gradle assembleRelease
           cp app/build/outputs/apk/release/app-release.apk ../isotherm-${VERSION}.apk
       - uses: actions/upload-artifact@v4
         with:

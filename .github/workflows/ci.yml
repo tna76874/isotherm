@@ -29,3 +29,45 @@ jobs:
         run: cargo test --workspace --features isotherm-server/embed
       - name: Android library compiles
         run: cargo check --release --target aarch64-linux-android -p isotherm-android
+
+  # Builds the APK (debug-signed) like the release does. On main this also fills
+  # the Rust and Gradle caches: a tag build may only read caches of its own tag
+  # and of the default branch, so without this job releases always start cold.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Native library
+        run: |
+          ndk="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$ndk" ]; then ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
+          export ANDROID_NDK_HOME="$ndk" ANDROID_NDK_ROOT="$ndk"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 \
+            -o android/app/src/main/jniLibs build --release -p isotherm-android
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: APK
+        working-directory: android
+        run: gradle assembleRelease

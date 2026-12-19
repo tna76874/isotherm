@@ -40,7 +40,7 @@ class ServerService : Service() {
 
         /** Folder the running server stores measurements in. */
         @Volatile
-        var dataDir: String? = null
+        var storageDir: String? = null
             private set
 
         fun isCamera(d: UsbDevice?) = d != null && d.vendorId == VID && d.productId == PID
@@ -71,7 +71,7 @@ class ServerService : Service() {
         val data = chooseDataDir()
         val p = Native.start(data.absolutePath, PORT)
         port = if (p > 0) p else PORT
-        dataDir = data.absolutePath
+        storageDir = data.absolutePath
         Log.i(TAG, "server on port $port, data in $data")
 
         val filter = IntentFilter().apply {

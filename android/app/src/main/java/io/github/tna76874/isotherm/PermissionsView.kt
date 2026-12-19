@@ -114,7 +114,7 @@ class PermissionsView(
         item == Permissions.Item.USB && state == Permissions.State.MISSING ->
             "Im Dialog „Immer für dieses Gerät“ ankreuzen, dann fragt Android nicht erneut."
         item == Permissions.Item.FILES && state == Permissions.State.GRANTED &&
-            ServerService.dataDir != null && ServerService.dataDir != Permissions.publicDataDir().absolutePath ->
+            ServerService.storageDir != null && ServerService.storageDir != Permissions.publicDataDir().absolutePath ->
             "Gilt ab dem nächsten Start der App (Benachrichtigung → Beenden, dann neu öffnen)."
         item == Permissions.Item.FILES && state == Permissions.State.MISSING ->
             "Ohne diese Freigabe bleiben die Messungen im App-Ordner (Android/data)."
