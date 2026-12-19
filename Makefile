@@ -61,6 +61,16 @@ help: ## Diese Übersicht
 .PHONY: check-tools
 check-tools:
 	$(call need,cargo,Rust installieren: https://rustup.rs)
+	@v=$$(cargo --version | awk '{print $$2}'); \
+	if [ "$$(printf '%s\n' 1.85 "$$v" | sort -V | head -1)" != 1.85 ]; then \
+	  printf "$(R)✗ cargo $$v ($$(command -v cargo)) ist zu alt, gebraucht wird 1.85 oder neuer.$(N)\n"; \
+	  printf "  Meist liegt ein altes cargo aus dem Paketmanager vor dem von rustup im PATH:\n"; \
+	  printf "    which -a cargo        # alle gefundenen cargo\n"; \
+	  printf "    rustup update stable && rustup default stable\n"; \
+	  printf "    sudo apt remove cargo rustc   # das alte aus dem Paketmanager entfernen\n"; \
+	  printf "  Danach ein neues Terminal öffnen (oder: source ~/.cargo/env).\n"; \
+	  exit 1; \
+	fi
 	$(call need,npm,Node.js 20+ installieren: https://nodejs.org)
 
 web/node_modules/.package-lock.json: web/package.json web/package-lock.json | check-tools
@@ -173,7 +183,7 @@ export: $(BIN) ## Messung nach NumPy/CSV exportieren (SESSION=id, CELSIUS=1)
 WASM := target/wasm32-unknown-unknown/wasm/isotherm_wasm.wasm
 
 .PHONY: viewer-build
-viewer-build: web/node_modules/.package-lock.json ## Web-Viewer bauen (web/dist-viewer, wie auf GitHub Pages)
+viewer-build: check-tools web/node_modules/.package-lock.json ## Web-Viewer bauen (web/dist-viewer, wie auf GitHub Pages)
 	@printf "$(Y)→ Baue Auswertung als WebAssembly …$(N)\n"
 	@rustup target list --installed 2>/dev/null | grep -q wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
 	cargo build --quiet -p isotherm-wasm --target wasm32-unknown-unknown --profile wasm
