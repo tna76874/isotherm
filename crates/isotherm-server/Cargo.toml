@@ -28,7 +28,7 @@ rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
-wry = { version = "0.58", optional = true }
+wry = { version = "0.58", optional = true, features = ["devtools"] }
 tao = { version = "0.38", optional = true }
 
 [target.'cfg(unix)'.dependencies]

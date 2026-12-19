@@ -65,6 +65,8 @@ pub fn run(url: &str, ui: Ui, data: &Path) -> anyhow::Result<()> {
         // Errors and warnings of the page go to the terminal: the window has
         // no developer tools, and a blank window says nothing by itself.
         .with_initialization_script(PAGE_LOG)
+        // Right click → "Inspect Element": the page's console, for finding faults.
+        .with_devtools(true)
         .with_ipc_handler(|req| tracing::warn!("Seite: {}", req.body()))
         .with_download_started_handler(|url, path| {
             let dir = download_dir();
