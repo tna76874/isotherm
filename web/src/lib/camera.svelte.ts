@@ -133,6 +133,9 @@ export function saveCameraSettings() {
 
 export const cameraSupported = () => !!navigator.mediaDevices?.getUserMedia
 
+/** The running camera picture (stored with a measurement), or null. */
+export const cameraVideo = () => (camera.status === 'on' ? video : null)
+
 let video: HTMLVideoElement | null = null
 let stream: MediaStream | null = null
 

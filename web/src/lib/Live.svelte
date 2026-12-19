@@ -1,6 +1,6 @@
 <script lang="ts">
   import CopyError from './CopyError.svelte'
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries } from './TimeChart.svelte'
   import type { Renderer } from './renderer'
@@ -30,8 +30,10 @@
     alignInfo,
     saveCameraSettings,
     GOOD_SCORE,
+    cameraVideo,
   } from './camera.svelte'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
+  import { camrec, capture, resetCamrec, saveCamrecSettings } from './camrec.svelte'
   import { voice, voiceSupported, startVoice, stopVoice, resumeVoice, saveVoiceSettings } from './voice.svelte'
 
   interface Props {
@@ -82,6 +84,13 @@
   /** Height per width of the thermal view (portrait phones size the image by it). */
   const viewAspect = $derived(view.turn % 2 ? 256 / 192 : 192 / 256)
   const camOverlay = $derived(camera.status === 'on' ? overlay(frame, view, sensors.screenAngle) : null)
+  // One camera picture per thermal frame of a measurement (see camrec.svelte.ts).
+  $effect(() => {
+    const ov = camOverlay, f = frame
+    if (!ov || !f || !recording || !camrec.auto) return
+    const v = cameraVideo()
+    if (v) untrack(() => capture(v, f.seq, ov, view))
+  })
   $effect(() => {
     // Persist overlay settings when they change.
     void [camera.mode, camera.strength, camera.track]
@@ -285,6 +294,7 @@
     try {
       const meta = await api.startSession(sessionName, sessionNotes, recordEvery)
       markers = []
+      resetCamrec()
       if (voice.auto && voiceSupported()) startVoice(meta.id)
       // The analysis opens with the measuring regions placed here.
       if (regions.length) await api.putAnalysis(meta.id, { regions, from: 0 }).catch(() => {})
@@ -479,6 +489,11 @@
           </select>
         </label>
         <label>Ort <input bind:value={place} placeholder="optional, z. B. Prüfstand 2" /></label>
+        {#if cameraSupported()}
+          <label class="check" title="Bei laufender Kamera wird zu jedem gespeicherten Wärmebild das Kamerabild in voller Auflösung mitgespeichert, samt Lage unter dem Wärmebild."
+            ><input type="checkbox" bind:checked={camrec.auto} onchange={saveCamrecSettings} /> Kamerabild mitspeichern (je Wärmebild)</label
+          >
+        {/if}
         {#if voiceSupported()}
           <label class="check" title="Was während der Messung gesagt wird, gehört zu den Bildern, die gleichzeitig entstehen. Mit 🎙 über dem Bild aus- und wieder einschalten."
             ><input type="checkbox" bind:checked={voice.auto} onchange={saveVoiceSettings} /> Ton mitschneiden (Diktiergerät)</label
@@ -502,6 +517,12 @@
           <div class="kv"><span>Dauer</span><b>{fmtDuration(now - recording.started_ms)}</b></div>
           <div class="kv"><span>Bilder</span><b>{recording.frames.toLocaleString('de-DE')}</b></div>
           <div class="kv"><span>Größe</span><b>{fmtBytes(recording.bytes)}</b></div>
+          {#if camrec.stored || camrec.skipped}
+            <div class="kv" title="Wärmebilder mit gespeichertem Kamerabild. Übersprungen: das Handy war mit dem vorigen Bild noch nicht fertig (weniger Bilder pro Sekunde speichern hilft).">
+              <span>Kamerabilder</span><b>{camrec.stored.toLocaleString('de-DE')}{#if camrec.skipped}<span class="warn-text"> · {camrec.skipped} übersprungen</span>{/if}</b>
+            </div>
+          {/if}
+          {#if camrec.error}<CopyError text={camrec.error} context="Kamerabild" />{/if}
           {#if status?.disk}
             <div class="kv"><span>Frei</span><b>{fmtBytes(status.disk.free)}</b></div>
           {/if}

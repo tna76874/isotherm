@@ -65,3 +65,40 @@ export function viewRect(x: number, y: number, rw: number, rh: number, w: number
 export function screenTurn(angle: number): number {
   return quarter(-angle / 90)
 }
+
+// --- texture coordinates ---------------------------------------------------------
+// uv runs 0..1 over an image. Mirroring and quarter turns are affine in uv:
+// view_uv = M·sensor_uv + m (M column-major, as for WebGL's mat2).
+
+export interface Affine {
+  M: number[]
+  m: number[]
+}
+
+/** Sensor uv → view uv for an orientation. */
+export function uvAffine(o: Orient): Affine {
+  let M = [1, 0, 0, 1], m = [0, 0]
+  if (o.flip) (M = [-1, 0, 0, 1]), (m = [1, 0])
+  for (let i = 0; i < o.turn; i++) {
+    // Clockwise: (u, v) → (1 − v, u).
+    M = [-M[1], M[0], -M[3], M[2]]
+    m = [1 - m[1], m[0]]
+  }
+  return { M, m }
+}
+
+/** a∘b: first b, then a. */
+export function compose(a: Affine, b: Affine): Affine {
+  const [a0, a1, a2, a3] = a.M, [b0, b1, b2, b3] = b.M
+  return {
+    M: [a0 * b0 + a2 * b1, a1 * b0 + a3 * b1, a0 * b2 + a2 * b3, a1 * b2 + a3 * b3],
+    m: [a0 * b.m[0] + a2 * b.m[1] + a.m[0], a1 * b.m[0] + a3 * b.m[1] + a.m[1]],
+  }
+}
+
+export function invert(a: Affine): Affine {
+  const [p, q, r, s] = a.M
+  const d = p * s - r * q
+  const M = [s / d, -q / d, -r / d, p / d]
+  return { M, m: [-(M[0] * a.m[0] + M[2] * a.m[1]), -(M[1] * a.m[0] + M[3] * a.m[1])] }
+}

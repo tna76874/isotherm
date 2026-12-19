@@ -148,9 +148,9 @@ export function importSession(file: File, onProgress: (fraction: number) => void
   })
 }
 
-/** URL of a voice note of a session. */
-export const audioUrl = (id: string, name: string) =>
-  `/api/sessions/${encodeURIComponent(id)}/audio/${encodeURIComponent(name)}`
+/** URL of a media file of a session (sound track, camera video, camera.jsonl). */
+export const mediaUrl = (id: string, name: string) =>
+  `/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`
 
 export const api = {
   status: () => call<Status>('GET', '/api/status'),

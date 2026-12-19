@@ -91,7 +91,8 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
 }
 
 export interface CameraOverlay {
-  video: HTMLVideoElement
+  /** Live camera, or a stored picture (analysis). */
+  video: HTMLVideoElement | ImageBitmap
   mode: 'blend' | 'edges'
   /** 0..1 */
   strength: number
@@ -193,13 +194,18 @@ export class Renderer {
     gl.uniform1i(this.u.u_turn, o.turn)
 
     let mode = 0
-    if (cam && cam.strength > 0 && cam.video.readyState >= 2 && cam.video.videoWidth > 0) {
+    const [camW, camH] = cam
+      ? cam.video instanceof HTMLVideoElement
+        ? cam.video.readyState >= 2 ? [cam.video.videoWidth, cam.video.videoHeight] : [0, 0]
+        : [cam.video.width, cam.video.height]
+      : [0, 0]
+    if (cam && cam.strength > 0 && camW > 0) {
       gl.activeTexture(gl.TEXTURE2)
       gl.bindTexture(gl.TEXTURE_2D, this.camTex)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam.video)
       gl.uniformMatrix2fv(this.u.u_camA, false, cam.A)
       gl.uniform2f(this.u.u_camB, cam.b[0], cam.b[1])
-      gl.uniform2f(this.u.u_camTexel, 1 / cam.video.videoWidth, 1 / cam.video.videoHeight)
+      gl.uniform2f(this.u.u_camTexel, 1 / camW, 1 / camH)
       gl.uniform1f(this.u.u_camStrength, cam.strength)
       mode = cam.mode === 'blend' ? 1 : 2
     }

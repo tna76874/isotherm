@@ -1,13 +1,15 @@
 <script lang="ts">
   import CopyError from './CopyError.svelte'
   import { camera } from './camera.svelte'
+  import { loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
+  import { orient } from './orient'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
   import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
-  import { api, importSession, audioUrl, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { api, importSession, mediaUrl, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
@@ -101,6 +103,8 @@
     frame = null
     stats = null
     playing = false
+    camIndex = null
+    clearCamCache()
     tool = null
     selected = null
     loadedFor = ''
@@ -113,6 +117,7 @@
       to = typeof a.to === 'number' ? a.to : null
       corrected = a.corrected !== false
       timeline = await api.timeline(id)
+      camIndex = await loadCameraIndex(id).catch(() => null)
       cur = Math.min(from, Math.max(0, timeline.frames - 1))
       loadedFor = id
       if (regions.length && timeline.frames) runTrack()
@@ -163,6 +168,8 @@
         if (f) {
           cache.set(k, f)
           if (cache.size > 120) cache.delete(cache.keys().next().value!)
+          // Thermal and camera picture appear together.
+          if (k === wanted) await camFor(id, f.seq).catch(() => {})
           if (k === wanted) show(f)
         }
         if (k === wanted) break
@@ -249,7 +256,7 @@
       return
     }
     sound ??= new Audio()
-    const src = audioUrl(meta!.id, tr.audio!)
+    const src = mediaUrl(meta!.id, tr.audio!)
     const at = (t - tr.time_ms) / 1000
     if (soundSrc !== src) {
       soundSrc = src
@@ -271,6 +278,49 @@
     playing = true
   }
 
+  // --- camera pictures (one per thermal frame, see camrec.svelte.ts) --------------
+  let camIndex = $state<Map<number, CameraPic> | null>(null)
+  let camShow = $state(true)
+  /** Fade from thermal (0) to camera (1); edges: camera outlines on the thermal image. */
+  let camStrength = $state(0.5)
+  let camEdges = $state(false)
+  /** Pictures by "<session>:<seq>". */
+  const camCache = new Map<string, ImageBitmap>()
+  let camVersion = $state(0)
+  function clearCamCache() {
+    camCache.forEach((b) => b.close())
+    camCache.clear()
+  }
+  async function camFor(id: string, seq: number): Promise<ImageBitmap | null> {
+    const p = camShow ? camIndex?.get(seq) : undefined
+    if (!p) return null
+    const key = `${id}:${seq}`
+    const hit = camCache.get(key)
+    if (hit) return hit
+    const img = await loadCameraPic(id, p)
+    camCache.set(key, img)
+    if (camCache.size > 40) {
+      const old = camCache.keys().next().value!
+      camCache.get(old)?.close()
+      camCache.delete(old)
+    }
+    camVersion++
+    return img
+  }
+  // Frame from the cache: load its picture afterwards if needed.
+  $effect(() => {
+    const f = frame, id = meta?.id
+    if (f && id && camShow && camIndex?.has(f.seq) && !camCache.has(`${id}:${f.seq}`)) camFor(id, f.seq).catch(() => {})
+  })
+  /** The picture of exactly this frame, or nothing. */
+  const camPic = $derived.by(() => {
+    void camVersion
+    if (!frame || !meta || !camShow || !camIndex) return null
+    const p = camIndex.get(frame.seq)
+    const img = p && camCache.get(`${meta.id}:${frame.seq}`)
+    return p && img ? { p, img } : null
+  })
+
   // --- display -----------------------------------------------------------------
   const view = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
   let palette = $state<string>(view.palette ?? 'iron')
@@ -278,6 +328,11 @@
   let flip = $state<boolean>(view.flip ?? false)
   // Same mounting turn as in the live view (recordings keep the sensor orientation).
   const turn = camera.mount
+  const camOverlay = $derived(
+    camPic
+      ? { ...overlayFor(camPic.img, camPic.p, orient(flip, false, turn), camStrength), mode: camEdges ? ('edges' as const) : ('blend' as const) }
+      : null,
+  )
   let showSpots = $state<boolean>(view.showSpots ?? true)
   /** frame: per frame (1st/99th percentile); session: fixed over the whole recording. */
   let rangeMode = $state<'frame' | 'session'>('frame')
@@ -599,6 +654,7 @@
               {turn}
               {showSpots}
               bind:renderer
+              camera={camOverlay}
               regions={regionViews}
               {selected}
               {tool}
@@ -606,6 +662,22 @@
               onselect={(id) => (selected = id)}
             />
           </div>
+          {#if camIndex}
+            <div class="camfade">
+              <label class="check cam" title="Kamerabild, das zu genau diesem Wärmebild aufgenommen wurde">
+                <input type="checkbox" bind:checked={camShow} /> 📷 Kamerabild
+              </label>
+              {#if camShow}
+                <button onclick={() => (camStrength = 0)} title="Nur Wärmebild">Wärme</button>
+                <input type="range" min="0" max="1" step="0.01" bind:value={camStrength} title="Überblenden: Wärmebild ↔ Kamerabild" />
+                <button onclick={() => (camStrength = 1)} title="Nur Kamerabild: was dort zu sehen war">Kamera</button>
+                <label class="check" title="Statt Überblenden: Umrisse aus dem Kamerabild auf dem Wärmebild"
+                  ><input type="checkbox" bind:checked={camEdges} /> Kanten</label
+                >
+                {#if frame && !camIndex.has(frame.seq)}<span class="hint">kein Kamerabild zu diesem Bild</span>{/if}
+              {/if}
+            </div>
+          {/if}
           <div class="transport">
             <button onclick={() => (cur = Math.max(0, cur - 1))} title="Bild zurück (←, Umschalt: 1 s)">⏮︎</button>
             <button class="play" onclick={() => (playing = !playing)} title="Abspielen (Leertaste)">{playing ? '❚❚' : '▶'}</button>
@@ -1022,6 +1094,17 @@
   }
   .dim {
     opacity: 0.45;
+  }
+  .camfade {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0;
+  }
+  .camfade input[type='range'] {
+    flex: 1;
+    min-width: 120px;
   }
   .markers li:has(.play-track) {
     display: flex;

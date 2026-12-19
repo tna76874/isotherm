@@ -110,6 +110,31 @@ pub struct Recorder {
     pub counters: Arc<Mutex<Counters>>,
     every: u32,
     seen: u64,
+    /// Frames recorded lately (sequence number, time): a camera picture is
+    /// only stored for a frame that is in the recording.
+    recent: std::collections::VecDeque<(u32, u64)>,
+    /// camera.mjpg (pictures one after another) and camera.jsonl (index).
+    camera: Option<(fs::File, fs::File, u64)>,
+}
+
+/// Where a camera picture lies in camera.mjpg, and how it lies under the
+/// thermal image of its frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraPic {
+    /// Sequence number of the thermal frame it belongs to.
+    pub seq: u32,
+    pub time_ms: u64,
+    /// Byte range in camera.mjpg.
+    pub off: u64,
+    pub len: u64,
+    pub width: u32,
+    pub height: u32,
+    /// cam_uv = A·sensor_uv + b (A column-major): camera picture coordinates
+    /// 0..1 of a point of the thermal sensor image (0..1, unturned).
+    pub a: [f32; 4],
+    pub b: [f32; 2],
+    pub mode: String,
+    pub strength: f32,
 }
 
 pub fn local_time(ms: u64) -> String {
@@ -231,6 +256,8 @@ impl Recorder {
             writer: Some(handle),
             counters,
             every: every.max(1),
+            recent: Default::default(),
+            camera: None,
             seen: 0,
         };
         if let Some((bytes, seq)) = flatfield {
@@ -246,6 +273,10 @@ impl Recorder {
         if (self.seen - 1) % self.every as u64 != 0 {
             return;
         }
+        if self.recent.len() >= 512 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((seq, time_ms));
         if let Some(tx) = &self.tx {
             match tx.try_send(Job::Frame(frame.clone(), seq, time_ms)) {
                 Ok(()) => {}
@@ -280,6 +311,30 @@ impl Recorder {
         f.sync_data()?;
         self.meta.markers += 1;
         self.write_meta()
+    }
+
+    /// Stores the camera picture taken with frame `seq`. Ok(None): that frame
+    /// is not in the recording (only every n-th is, or it is too old).
+    pub fn add_camera(&mut self, jpeg: &[u8], mut pic: CameraPic) -> io::Result<Option<CameraPic>> {
+        let Some(&(_, time)) = self.recent.iter().find(|(s, _)| *s == pic.seq) else {
+            return Ok(None);
+        };
+        if self.camera.is_none() {
+            let data = OpenOptions::new().create(true).append(true).open(self.dir.join("camera.mjpg"))?;
+            let index = OpenOptions::new().create(true).append(true).open(self.dir.join("camera.jsonl"))?;
+            let len = data.metadata()?.len();
+            self.camera = Some((data, index, len));
+        }
+        let (data, index, end) = self.camera.as_mut().unwrap();
+        // One picture per frame: a second one for the same frame is ignored.
+        self.recent.retain(|(s, _)| *s != pic.seq);
+        pic.time_ms = time;
+        pic.off = *end;
+        pic.len = jpeg.len() as u64;
+        data.write_all(jpeg)?;
+        *end += pic.len;
+        writeln!(index, "{}", serde_json::to_string(&pic).map_err(io::Error::other)?)?;
+        Ok(Some(pic))
     }
 
     /// Appends one line of phone sensor data (orientation, GPS, …).
@@ -407,16 +462,33 @@ pub fn append_marker(dir: &Path, m: &Marker) -> io::Result<()> {
     fs::rename(tmp, dir.join("session.json"))
 }
 
-/// Audio formats a browser records voice notes in, by file extension.
-pub fn audio_mime(name: &str) -> Option<&'static str> {
-    Some(match name.rsplit_once('.')?.1 {
-        "webm" => "audio/webm",
-        "ogg" => "audio/ogg",
-        "m4a" | "mp4" => "audio/mp4",
-        "aac" => "audio/aac",
-        "wav" => "audio/wav",
-        _ => return None,
-    })
+/// Media files a session may hold besides the frames, with their type:
+/// sound tracks `voice-<ms>.<ext>` and the camera pictures (`camera.mjpg`
+/// with its index `camera.jsonl`). Anything else is refused.
+pub fn media_mime(name: &str) -> Option<&'static str> {
+    match name {
+        "camera.jsonl" => return Some("application/x-ndjson"),
+        // Read in pieces (Range), one JPEG each.
+        "camera.mjpg" => return Some("application/octet-stream"),
+        _ => {}
+    }
+    if name.contains(['/', '\\', '\0']) || name.contains("..") {
+        return None;
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    let ms = |p: &str| stem.strip_prefix(p).is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
+    if ms("voice-") {
+        Some(match ext {
+            "webm" => "audio/webm",
+            "ogg" => "audio/ogg",
+            "m4a" | "mp4" => "audio/mp4",
+            "aac" => "audio/aac",
+            "wav" => "audio/wav",
+            _ => return None,
+        })
+    } else {
+        None
+    }
 }
 
 /// Resolves a session id to its directory, refusing path tricks.
@@ -614,6 +686,16 @@ mod tests {
         v.extend_from_slice(body);
         v.resize(v.len().div_ceil(512) * 512, 0);
         v
+    }
+
+    #[test]
+    fn media_names() {
+        assert_eq!(media_mime("voice-123.ogg"), Some("audio/ogg"));
+        assert_eq!(media_mime("camera.mjpg"), Some("application/octet-stream"));
+        assert_eq!(media_mime("camera.jsonl"), Some("application/x-ndjson"));
+        for bad in ["frames.isr", "session.json", "voice-.ogg", "voice-1/../x.ogg", "video-12a.webm", "voice-1.exe", "x/camera.jsonl"] {
+            assert_eq!(media_mime(bad), None, "{bad}");
+        }
     }
 
     #[test]

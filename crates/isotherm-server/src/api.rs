@@ -34,7 +34,11 @@ pub fn routes() -> Router<Shared> {
             // A sound track over a whole measurement: opus is ~15 MB per hour.
             post(add_voice).layer(axum::extract::DefaultBodyLimit::max(1 << 30)),
         )
-        .route("/api/sessions/{id}/audio/{name}", get(get_audio))
+        .route("/api/sessions/{id}/files/{name}", get(get_media))
+        .route(
+            "/api/session/camera",
+            post(add_camera).layer(axum::extract::DefaultBodyLimit::max(32 << 20)),
+        )
         .route("/api/sessions", get(list_sessions))
         // A measurement can be gigabytes: no body limit.
         .route(
@@ -303,7 +307,7 @@ async fn add_voice(
         return err(StatusCode::NOT_FOUND, "no such session");
     };
     let name = format!("voice-{}.{}", q.start_ms, q.ext);
-    if session::audio_mime(&name).is_none() || q.ext.contains(['/', '\\', '.']) {
+    if !name.starts_with("voice-") || session::media_mime(&name).is_none() {
         return err(StatusCode::BAD_REQUEST, "unknown audio type");
     }
     if body.is_empty() {
@@ -340,9 +344,56 @@ async fn add_voice(
     }
 }
 
-/// A sound track of a session (with Range requests, so playback can start
+#[derive(Deserialize)]
+struct CameraReq {
+    /// Thermal frame shown when the picture was taken.
+    seq: u32,
+    width: u32,
+    height: u32,
+    /// A (4, column-major) and b (2), comma-separated: see session::CameraPic.
+    t: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    strength: f32,
+}
+
+/// Camera picture (JPEG, full size) taken together with thermal frame `seq`
+/// of the running recording.
+async fn add_camera(
+    State(s): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<CameraReq>,
+    body: axum::body::Bytes,
+) -> Response {
+    let t: Vec<f32> = q.t.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    if t.len() != 6 || t.iter().any(|v| !v.is_finite()) || !body.starts_with(&[0xff, 0xd8]) {
+        return err(StatusCode::BAD_REQUEST, "expected a JPEG and t=a0,a1,a2,a3,b0,b1");
+    }
+    let pic = session::CameraPic {
+        seq: q.seq,
+        time_ms: 0,
+        off: 0,
+        len: 0,
+        width: q.width,
+        height: q.height,
+        a: [t[0], t[1], t[2], t[3]],
+        b: [t[4], t[5]],
+        mode: if q.mode == "edges" { "edges".into() } else { "blend".into() },
+        strength: q.strength.clamp(0.0, 1.0),
+    };
+    let mut p = s.pipeline.lock().unwrap();
+    let Some(rec) = p.recorder.as_mut() else {
+        return err(StatusCode::CONFLICT, "not recording");
+    };
+    match rec.add_camera(&body, pic) {
+        Ok(stored) => Json(json!({ "stored": stored.is_some() })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// A media file of a session (with Range requests, so playback can start
 /// anywhere in a long track).
-async fn get_audio(
+async fn get_media(
     State(s): State<Shared>,
     Path((id, name)): Path<(String, String)>,
     req: axum::extract::Request,
@@ -350,12 +401,9 @@ async fn get_audio(
     let Some(dir) = session::session_dir(&s.data_dir, &id) else {
         return err(StatusCode::NOT_FOUND, "no such session");
     };
-    let Some(mime) = session::audio_mime(&name) else {
+    let Some(mime) = session::media_mime(&name) else {
         return err(StatusCode::NOT_FOUND, "no such file");
     };
-    if !name.starts_with("voice-") || name.contains(['/', '\\']) || name.contains("..") {
-        return err(StatusCode::NOT_FOUND, "no such file");
-    }
     use tower::ServiceExt;
     let file = tower_http::services::ServeFile::new_with_mime(dir.join(&name), &mime.parse().unwrap());
     // ServeFile cannot fail (Infallible); errors are already responses.

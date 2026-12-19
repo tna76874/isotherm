@@ -369,6 +369,31 @@ und in `dropped` gezählt; das Livebild läuft weiter.
 Formatdetails: `crates/isotherm-core/src/record.rs` (Aufnahme),
 `flatfield.rs` (Kalibrierung), `lib.rs` (`wire`, WebSocket-Paket).
 
+## Kamerabild zur Messung
+
+Läuft die Handykamera bzw. Webcam während einer Messung (und ist **„Kamerabild
+mitspeichern“** an), wird zu jedem gespeicherten Wärmebild das Kamerabild in
+voller Auflösung der Kamera mitgespeichert. Die Zuordnung läuft über die
+Bildnummer und ist eindeutig: Jedes Kamerabild gehört zu genau einem
+Wärmebild. Zu jedem Kamerabild wird auch gespeichert, wie es unter dem
+Wärmebild lag (Lage, Maßstab, Drehung), so wie es live justiert war.
+
+Der Zähler *Kamerabilder* bei der laufenden Messung zeigt, wie viele es sind.
+*Übersprungen* heißt: Das Gerät war mit dem vorigen Bild noch nicht fertig. Dann
+hilft es, weniger Bilder pro Sekunde zu speichern. Wärmebilder ohne Kamerabild
+bekommen in der Auswertung kein falsches Nachbarbild, dort steht dann
+„kein Kamerabild zu diesem Bild“.
+
+In der Auswertung blendet der Regler unter dem Bild von **Wärme** (nur
+Wärmebild) zu **Kamera** (nur das Kamerabild: was dort zu sehen war) über.
+**Kanten** legt stattdessen die Umrisse aus dem Kamerabild auf das Wärmebild.
+
+Gespeichert wird in `camera.mjpg` (JPEG-Bilder hintereinander) und
+`camera.jsonl` (je Zeile ein Bild: `seq` = Bildnummer des Wärmebilds,
+Byte-Bereich `off`/`len`, Größe und die Abbildung `a`/`b` mit
+cam_uv = A·sensor_uv + b in Bildkoordinaten 0…1, A spaltenweise). Beides ist
+im Rohdaten-Export und beim Import dabei.
+
 ## Diktiergerät (Ton zur Messung)
 
 Mit **„Ton mitschneiden“** (im Bereich *Messung*, normalerweise an) läuft beim
