@@ -16,6 +16,7 @@
 
 import { store, type RecordingStatus } from './api'
 import { compose, invert, uvAffine, type Orient } from './orient'
+import { command } from './remote.svelte'
 import type { CameraOverlay } from './renderer'
 
 const saved = JSON.parse(localStorage.getItem('isotherm.camrec') ?? '{}')
@@ -29,7 +30,9 @@ export const camrec = $state({
   error: '',
 })
 
-export const saveCamrecSettings = () => localStorage.setItem('isotherm.camrec', JSON.stringify({ auto: camrec.auto }))
+export const saveCamrecSettings = () => {
+  if (!command('camrec', camrec.auto)) localStorage.setItem('isotherm.camrec', JSON.stringify({ auto: camrec.auto }))
+}
 
 export function resetCamrec() {
   camrec.stored = 0

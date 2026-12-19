@@ -5,6 +5,7 @@
   import { live } from './lib/live.svelte'
   import { server, usePolling } from './lib/status.svelte'
   import { fmtDuration } from './lib/format'
+  import { remote, switchRemote, urls } from './lib/remote.svelte'
 
   // Routes: #/ (live), #/auswertung, #/auswertung/<session id>
   function parse() {
@@ -58,6 +59,17 @@
       {/if}
     </div>
   </header>
+
+  {#if remote.port}
+    <div class="remotebar">
+      <span>Fernsteuerung: <b>{urls()[0] ?? 'kein Netzwerk'}</b>{remote.viewers ? ` · ${remote.viewers} verbunden` : ''}</span>
+      <button onclick={() => switchRemote(false)} disabled={remote.busy}>Aus</button>
+    </div>
+  {:else if remote.role === 'client'}
+    <div class="remotebar" class:lost={!remote.linked}>
+      <span>{remote.linked ? 'Fernsteuerung: Kamera, Ton und Sensoren laufen auf dem Handy' : 'Das Handy antwortet nicht. App dort öffnen und offen lassen.'}</span>
+    </div>
+  {/if}
 
   {#if route.tab === 'live'}
     <Live onopensession={(id) => go(`#/auswertung/${encodeURIComponent(id)}`)} />

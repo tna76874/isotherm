@@ -10,6 +10,6 @@ const load: Promise<{ default: Component }> =
     ? import('./game/Game.svelte')
     : import.meta.env.MODE === 'viewer'
       ? import('./viewer/main')
-      : import('./App.svelte')
+      : import('./lib/remote.svelte').then((r) => r.initRemote()).then(() => import('./App.svelte'))
 
 export default load.then((m) => mount(m.default, { target }))

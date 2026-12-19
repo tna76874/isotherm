@@ -7,6 +7,7 @@
 // measurement running), so the sound goes on with the screen off; in a browser
 // the page records while it is open.
 
+import { command, isClient } from './remote.svelte'
 import { sensorRecord } from './sensors.svelte'
 
 const saved = JSON.parse(localStorage.getItem('isotherm.voice') ?? '{}')
@@ -20,16 +21,19 @@ export const voice = $state<{
   error: string
   /** Start the sound with every measurement. */
   auto: boolean
-}>({ active: false, localStart: 0, busy: false, error: '', auto: saved.auto ?? true })
+  /** Remote control: the phone can record sound. */
+  has: boolean
+}>({ has: false, active: false, localStart: 0, busy: false, error: '', auto: saved.auto ?? true })
 
 export function saveVoiceSettings() {
+  if (command('voiceAuto', voice.auto)) return
   localStorage.setItem('isotherm.voice', JSON.stringify({ auto: voice.auto, running: running }))
 }
 
 const bridge = () => (window.IsothermAndroid?.audioStart ? window.IsothermAndroid : null)
 
 export const voiceSupported = () =>
-  !!bridge() || (!!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined')
+  isClient() ? voice.has : !!bridge() || (!!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined')
 
 /** The track being recorded: where it starts, for the marker. */
 let running: { session: string; startMs: number; seq: number; native: boolean } | null = saved.running ?? null
@@ -52,6 +56,7 @@ let ext = 'webm'
 
 /** After a reload of the page: the app may still be recording. */
 export function resumeVoice() {
+  if (isClient()) return
   const b = bridge()
   const state = b?.audioState?.()
   if (state && running?.native) {
@@ -64,6 +69,7 @@ export function resumeVoice() {
 }
 
 export async function startVoice(sessionId: string) {
+  if (command('voice', true)) return
   if (voice.active || voice.busy) return
   voice.error = ''
   voice.busy = true
@@ -98,6 +104,7 @@ export async function startVoice(sessionId: string) {
 
 /** Stops the sound and stores the track (also right before the measurement ends). */
 export async function stopVoice() {
+  if (command('voice', false)) return
   if (!voice.active || !running) return
   voice.busy = true
   const track = running

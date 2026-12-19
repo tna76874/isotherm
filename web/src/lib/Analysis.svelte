@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isClient } from './remote.svelte'
   import CopyError from './CopyError.svelte'
   import SensorPanel from './SensorPanel.svelte'
   import { camera } from './camera.svelte'
@@ -853,7 +854,7 @@
         <input class="title" bind:value={nameDraft} onblur={saveMeta} onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} />
         <div class="actions">
           <button onclick={() => api.download(meta!.id).catch((e) => (loadError = (e as Error).message))} title="Alle Rohdaten als .tar (für isotherm export oder Archiv)">⤓ Rohdaten</button>
-          <button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>Löschen</button>
+          {#if !isClient()}<button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>Löschen</button>{/if}
         </div>
       </div>
       <div class="facts">
@@ -1111,13 +1112,15 @@
                     <option value="english">Englisch</option>
                     <option value={null}>Automatisch</option>
                   </select>
+                  {#if !isClient()}
                   <label class="check" title="Nur Tonspuren, deren Transkription gespeichert wurde"
                     ><input type="checkbox" bind:checked={tx.deleteAudio} onchange={saveTxSettings} disabled={tx.busy} /> Tonspur danach löschen</label
                   >
+                  {/if}
                   <button class="primary" onclick={runTranscribe} disabled={tx.busy || !untranscribed.length}>
                     {tx.busy ? 'Läuft …' : untranscribed.length ? `Transkribieren (${untranscribed.length})` : 'Alles transkribiert'}
                   </button>
-                  {#if audioTracks.length}
+                  {#if !isClient() && audioTracks.length}
                     <button class="danger" onclick={() => deleteSound(audioTracks)} disabled={tx.busy || soundBusy} title="Auch ohne Transkription möglich; Markierungen und Transkript bleiben"
                       >🗑 {audioTracks.length === 1 ? 'Tonspur löschen' : `Alle Tonspuren löschen (${audioTracks.length})`}</button
                     >
@@ -1196,7 +1199,7 @@
                     {m.label}{#if m.duration_ms}<em> · {fmtDuration(m.duration_ms)}</em>{/if}{#if m.audio_deleted}<em> · Ton gelöscht{hasTranscript(m) ? ' (transkribiert)' : ''}</em>{/if}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
                   </button>
                   {#if m.audio}
-                    <button class="ghost del-track" onclick={() => deleteSound([m])} disabled={tx.busy || soundBusy} title="Diese Tonspur löschen" aria-label="Diese Tonspur löschen">🗑</button>
+                    {#if !isClient()}<button class="ghost del-track" onclick={() => deleteSound([m])} disabled={tx.busy || soundBusy} title="Diese Tonspur löschen" aria-label="Diese Tonspur löschen">🗑</button>{/if}
                   {/if}
                 </li>
               {/each}

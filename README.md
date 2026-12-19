@@ -297,6 +297,30 @@ in die Zwischenablage, zum Weiterschicken.
 
 **Halo-Korrektur:** siehe unten.
 
+### Fernsteuerung (vom PC, Tablet oder zweiten Handy)
+
+Wie bei phyphox: Das Handy misst, bedient wird es im Browser eines anderen
+Geräts. Praktisch, wenn das Handy auf einem Stativ steht.
+
+1. Beide Geräte ins **selbe WLAN** bringen (ohne WLAN: Hotspot am Handy
+   einschalten, das andere Gerät damit verbinden).
+2. In der App **Fernsteuerung …** → **Fernsteuerung einschalten**.
+3. Die angezeigte Adresse, z. B. `http://192.168.1.23:8081`, am anderen Gerät im
+   Browser öffnen. Dort erscheinen Wärmebild und Kamerabild wie am Handy; **Messung
+   starten**, markieren, drehen, ausrichten und beenden gehen von dort.
+
+Kamera, Ton und Sensoren kommen immer vom Handy, gespeichert wird auch dort.
+Deshalb die App am Handy **offen lassen**. Farben und Überblendung stellt jedes
+Gerät für sich ein. Auch gespeicherte Messungen lassen sich ansehen und
+herunterladen, aber nicht löschen.
+
+**Es gibt kein Passwort**, und die Übertragung ist unverschlüsselt: Solange die Fernsteuerung an
+ist, kann jeder im selben Netz mitsehen, steuern und gespeicherte Messungen samt Ton öffnen.
+In fremden Netzen besser den eigenen Hotspot benutzen. Sie ist nach jedem
+Neustart der App wieder aus; **Aus** in der grünen Leiste beendet sie sofort.
+Geht die Seite nicht auf, trennt das WLAN die Geräte voneinander (oft bei
+Gast- und Firmennetzen): auch dann hilft der Hotspot.
+
 ## Wärmespiel
 
 **Aufbau:** Kamera auf Brust- bis Kopfhöhe, 3–4 m vor einer freien Fläche,
@@ -720,6 +744,7 @@ for _, m in marks.iterrows():
 | POST | `/api/session/camera?seq=…` | JPEG: Kamerabild zum Wärmebild `seq` (mit `width`, `height`, `t` = Abbildung) |
 | POST | `/api/session/stop` | |
 | GET | `/api/sessions` | Liste |
+| GET/POST | `/api/remote` | Fernsteuerung: Zustand mit Port und Adressen / `{on}` (nur am Gerät selbst) |
 | GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes}` / löschen |
 | GET | `/api/sessions/{id}/timeline?max=1500` | Min/Mittel/Max über die Zeit |
 | GET | `/api/sessions/{id}/frames/{i}[?raw=1]` | Einzelbild als `ISO1`-Paket |

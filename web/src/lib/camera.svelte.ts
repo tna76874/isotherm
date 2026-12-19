@@ -11,6 +11,7 @@ import type { CameraOverlay } from './renderer'
 import type { Frame } from './protocol'
 import { orient, quarter, viewSize, type Orient } from './orient'
 import type { Gesture } from './realign'
+import { command, isClient, remotePicture } from './remote.svelte'
 import { inAndroidApp } from './save'
 
 /** Long side of the grey image the alignment works on (its camera coordinates). */
@@ -90,7 +91,10 @@ export const camera = $state<{
   zoom: { min: number; max: number; step: number; value: number } | null
   /** The zoom the saved alignments belong to. */
   zoomOf: number
+  /** Remote control: the phone has a camera. */
+  has: boolean
 }>({
+  has: false,
   on: false,
   status: 'off',
   error: '',
@@ -116,6 +120,7 @@ export function thermalOrient(flip: boolean, screenTurn: number): Orient {
 
 /** Turns the thermal image by a quarter (by hand); the alignment starts over. */
 export function turnMount(by = 1) {
+  if (command('turnMount', by)) return
   camera.mount = quarter(camera.mount + by)
   camera.mountSure = true
   camera.aligns = {}
@@ -141,7 +146,7 @@ export function saveCameraSettings() {
   )
 }
 
-export const cameraSupported = () => !!navigator.mediaDevices?.getUserMedia
+export const cameraSupported = () => (isClient() ? camera.has : !!navigator.mediaDevices?.getUserMedia)
 
 /** The running camera picture (stored with a measurement), or null. */
 export const cameraVideo = () => (camera.status === 'on' ? video : null)
@@ -153,6 +158,7 @@ let stream: MediaStream | null = null
 let cameraRun = 0
 
 export async function startCamera() {
+  if (command('camera', true)) return
   if (camera.status === 'starting' || camera.status === 'on') return
   if (!cameraSupported()) {
     camera.status = 'error'
@@ -250,6 +256,7 @@ function followZoom(value: number) {
 let zoomWanted: number | null = null
 /** Zooms the camera; while one step is under way only the latest wish counts. */
 export async function setZoom(value: number) {
+  if (command('setZoom', value)) return
   const idle = zoomWanted === null
   zoomWanted = value
   if (!idle) return
@@ -269,6 +276,7 @@ export async function setZoom(value: number) {
 
 /** Zooms so that the thermal image fills the camera picture: more detail, and nothing missing at the edges. */
 export function fitZoom(frame: Frame, o: Orient, screenAngle: number) {
+  if (command('fitZoom')) return
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(String(screenAngle), vw, vh)
   if (st && camera.zoom) return setZoom(camera.zoom.value * zoomToFit(st.align, st.gw, st.gh, vw, vh))
@@ -276,12 +284,14 @@ export function fitZoom(frame: Frame, o: Orient, screenAngle: number) {
 
 /** Switched off by the user: stays off next time. */
 export function switchOffCamera() {
+  if (command('camera', false)) return
   camera.wanted = false
   saveCameraSettings()
   stopCamera()
 }
 
 export function stopCamera() {
+  if (isClient()) return // the phone's camera goes on
   cameraRun++
   stream?.getTracks().forEach((t) => t.stop())
   stream = null
@@ -312,6 +322,10 @@ function current(key: string, vw: number, vh: number): Stored | null {
 
 /** What the renderer needs to draw the camera image, or null when off. */
 export function overlay(frame: Frame | null, o: Orient, screenAngle: number): CameraOverlay | null {
+  if (isClient()) {
+    const p = remotePicture()
+    return p && frame && camera.status === 'on' ? { video: p.image, mode: camera.mode, strength: camera.strength, A: p.A, b: p.b } : null
+  }
   if (!video || camera.status !== 'on' || !frame) return null
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(String(screenAngle), vw, vh)
@@ -398,6 +412,7 @@ export function needsAlign(screenAngle: number) {
  * phone), so with a known mounting only the unturned case is searched.
  */
 export async function align(frame: Frame, flip: boolean, screenTurn: number, screenAngle: number, kind: 'full' | 'track', upright: boolean) {
+  if (command('align')) return
   if (camera.busy) return
   if (kind === 'track' && camera.aligns[String(screenAngle)]?.manual) return
   const img = grabGray()
@@ -476,6 +491,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
 
 /** Manual correction: shift in camera image fractions, scale factor, rotation in degrees. */
 export function nudge(frame: Frame, o: Orient, screenAngle: number, d: { x?: number; y?: number; k?: number; rot?: number }) {
+  if (command('nudge', d)) return
   const key = String(screenAngle)
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(key, vw, vh)
@@ -498,6 +514,7 @@ function setByHand(key: string, st: Stored, next: Align, scaled: boolean, vw: nu
 
 /** The camera picture was dragged, zoomed or turned right in the image. */
 export function moveCamera(frame: Frame, o: Orient, screenAngle: number, g: Gesture) {
+  if (command('move', g)) return
   const key = String(screenAngle)
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(key, vw, vh)
@@ -505,6 +522,7 @@ export function moveCamera(frame: Frame, o: Orient, screenAngle: number, g: Gest
 }
 
 export function resetAlign(screenAngle: number) {
+  if (command('resetAlign')) return
   const { [String(screenAngle)]: _, ...rest } = camera.aligns
   camera.aligns = rest
   saveCameraSettings()

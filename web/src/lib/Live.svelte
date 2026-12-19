@@ -8,6 +8,9 @@
   import { linearScale, smartScale } from './colorrange'
   import { layout } from './layout.svelte'
   import Section from './Section.svelte'
+  import Remote from './Remote.svelte'
+  import { command, isClient, onRemoteState, remote, serveRemote } from './remote.svelte'
+  import { pack, runCommon, unpack } from './mirror.svelte'
   import { toC, fromC } from './protocol'
   import { api, type Marker, type CalibrationReport } from './api'
   import { live, useLive, onFrame } from './live.svelte'
@@ -95,8 +98,56 @@
     )
   })
 
+  // --- remote control -----------------------------------------------------------
+  // On the phone: takes the commands of other devices. On another device: shows
+  // the phone's state (the functions called here send commands by themselves).
+  onMount(() => {
+    if (isClient()) {
+      onRemoteState((s) => {
+        unpack(s)
+        flip = s.view.flip
+        follow = s.view.follow
+        if (s.view.lastStopped !== lastStopped) lastStopped = s.view.lastStopped
+        if (s.view.error !== phoneError) phoneError = s.view.error
+      })
+      return
+    }
+    return serveRemote({
+      state: () => pack({ flip, follow, lastStopped, error: sessionError }),
+      picture: () => {
+        const v = cameraVideo()
+        return v && camOverlay ? { video: v, A: [...camOverlay.A], b: [...camOverlay.b] } : null
+      },
+      run,
+    })
+  })
+  /** Something went wrong with the measurement on the phone (shown on the client). */
+  let phoneError = $state('')
+  let showRemote = $state(false)
+
+  function run(name: string, args: unknown[]) {
+    if (runCommon(name, args, recording?.id)) return
+    const a = args[0] as any
+    if (name === 'start') {
+      // Only what was filled in over there; the rest stays as set on the phone.
+      if (a.name) sessionName = a.name
+      if (a.notes) sessionNotes = a.notes
+      if (a.place) place = a.place
+      if (a.regions?.length) regions = a.regions
+      startSession(a.every)
+    } else if (name === 'stop') stopSession()
+    else if (name === 'marker') addMarker(String(args[0]), String(args[1]), String(args[2] ?? ''))
+    else if (name === 'align') alignNow('full')
+    else if (name === 'nudge') adjust(a)
+    else if (name === 'move') camGesture(a)
+    else if (name === 'fitZoom') frame && fitZoom(frame, view, sensors.screenAngle)
+    else if (name === 'flip') flip = !!a
+    else if (name === 'follow') follow = !!a
+  }
+
   // --- phone sensors and camera overlay --------------------------------------
   onMount(() => {
+    if (isClient()) return // the phone has them
     startSensors()
     // In the app the camera image is on unless switched off once.
     if ((camera.wanted ?? inAndroidApp()) && cameraSupported() && camera.status !== 'on') startCamera()
@@ -158,6 +209,7 @@
   // Aligns by itself as soon as camera and thermal image are there; then
   // small corrections every few seconds (the distance changes the offset).
   onMount(() => {
+    if (isClient()) return
     const t = setInterval(() => {
       if (camera.status !== 'on' || camera.busy || !frame) return
       if (needsAlign(sensors.screenAngle)) alignNow('full')
@@ -179,6 +231,7 @@
 
   // While recording: sensors once a second into sensors.jsonl.
   onMount(() => {
+    if (isClient()) return
     const t = setInterval(() => {
       if (recording && (sensors.pose || sensors.gps)) api.sensors(sensorData()).catch(() => {})
     }, 1000)
@@ -351,7 +404,7 @@
   $effect(() => localStorage.setItem('isotherm.expert', expert ? '1' : '0'))
   onMount(() => {
     // The phone camera comes along by itself unless it was switched off on purpose.
-    if (!expert && camera.wanted !== false && cameraSupported() && camera.status !== 'on') startCamera()
+    if (!isClient() && !expert && camera.wanted !== false && cameraSupported() && camera.status !== 'on') startCamera()
   })
   /** Simple mode: 5 pictures per second are plenty for documenting and keep files small. */
   const SIMPLE_EVERY = 5
@@ -371,12 +424,29 @@
     addMarker('mark', `Markierung ${markCount}`, place.trim())
   }
 
-  async function startSession() {
+  /** On another device: the phone does it; done when the server says so. */
+  async function viaPhone(what: () => void, done: () => boolean) {
+    sessionError = ''
+    what()
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 200))
+      if (i % 2) await poll()
+      if (done() || phoneError) return
+    }
+    sessionError = 'Das Handy antwortet nicht. Ist die App dort offen?'
+  }
+
+  async function startSession(every = expert ? recordEvery : SIMPLE_EVERY) {
+    if (recording) return
+    if (isClient()) {
+      markCount = 0
+      const wish = { name: sessionName, notes: sessionNotes, place: place.trim(), every, regions: $state.snapshot(regions) }
+      return viaPhone(() => command('start', wish), () => !!server.status?.recording)
+    }
     sessionError = ''
     lastStopped = null
     markCount = 0
     try {
-      const every = expert ? recordEvery : SIMPLE_EVERY
       const meta = await api.startSession(sessionName, sessionNotes, every, { ...view })
       markers = []
       resetCamrec()
@@ -393,17 +463,19 @@
 
   $effect(() => {
     const id = recording?.id
-    if (id) untrack(() => resumeMotion(id))
+    if (id && !isClient()) untrack(() => resumeMotion(id))
   })
 
   // The measurement keeps which way round the image was shown.
   const viewKey = $derived(`${view.turn}:${view.flip}`)
   $effect(() => {
     void viewKey
-    if (recording?.id) untrack(() => api.setOrientation({ ...view }).catch(() => {}))
+    if (recording?.id && !isClient()) untrack(() => api.setOrientation({ ...view }).catch(() => {}))
   })
 
   async function stopSession() {
+    // The phone's page still has to finish sound and pictures; without it, at least end the measurement.
+    if (isClient() && remote.linked) return viaPhone(() => command('stop'), () => !server.status?.recording)
     sessionError = ''
     // A note being spoken still belongs to this measurement.
     await stopVoice()
@@ -419,7 +491,7 @@
   }
 
   async function addMarker(kind: string, label: string, note = '') {
-    if (!recording) return
+    if (!recording || command('marker', kind, label, note)) return
     try {
       const m = await api.marker(label, kind, note, sensorData())
       markers = [m, ...markers].slice(0, 50)
@@ -659,7 +731,12 @@
         {/if}
         {#if sessionError}<CopyError text={sessionError} context="Messung" />{/if}
         {#if recording?.error}<CopyError text={recording.error} context="Aufnahme" />{/if}
-        <button class="link-btn more" onclick={() => (expert = true)}>Mehr Optionen …</button>
+        {#if phoneError}<CopyError text={phoneError} context="Messung" />{/if}
+        <div class="links">
+          <button class="link-btn more" onclick={() => (expert = true)}>Mehr Optionen …</button>
+          {#if remote.available}<button class="link-btn" onclick={() => (showRemote = !showRemote)}>Fernsteuerung …</button>{/if}
+        </div>
+        {#if remote.available && showRemote}<Remote />{/if}
       </div>
     {/if}
     {#if regions.length && !fullscreen}
@@ -697,7 +774,7 @@
             ><input type="checkbox" bind:checked={voice.auto} onchange={saveVoiceSettings} /> Ton mitschneiden (Diktiergerät)</label
           >
         {/if}
-        <button class="primary rec-btn" onclick={startSession} disabled={!status?.camera.connected}>
+        <button class="primary rec-btn" onclick={() => startSession()} disabled={!status?.camera.connected}>
           ● Messung starten
         </button>
         {#if status && !status.camera.connected}
@@ -758,7 +835,7 @@
           </ul>
         {/if}
       {/if}
-      {#if sessionError}<CopyError text={sessionError} context="Messung" />{/if}
+      {#if sessionError || phoneError}<CopyError text={sessionError || phoneError} context="Messung" />{/if}
     </Section>
 
     <!-- Measuring regions --------------------------------------------------->
@@ -833,9 +910,9 @@
       <div class="checks">
         <label class="check"><input type="checkbox" bind:checked={smooth} /> Interpolieren</label>
         <label class="check"><input type="checkbox" bind:checked={showSpots} /> Min/Max zeigen</label>
-        <label class="check"><input type="checkbox" bind:checked={flip} /> Spiegeln</label>
+        <label class="check"><input type="checkbox" bind:checked={flip} onchange={() => command('flip', flip)} /> Spiegeln</label>
         <label class="check" title="Dreht das Wärmebild mit dem Handy, damit es aufrecht bleibt wie das Kamerabild"
-          ><input type="checkbox" bind:checked={follow} /> Folgt Handylage</label
+          ><input type="checkbox" bind:checked={follow} onchange={() => command('follow', follow)} /> Folgt Handylage</label
         >
       </div>
       <div class="row">
@@ -849,7 +926,7 @@
     <!-- Phone camera overlay ---------------------------------------------->
     <Section id="kamera" title="Kamerabild" tab="kamera" current={tab}>
       {#if !cameraSupported()}
-        <p class="hint">Nur direkt auf dem Gerät verfügbar (Android-App oder localhost), nicht über das Netzwerk per http.</p>
+        <p class="hint">{isClient() ? 'Das Handy hat keine Kamera für die App freigegeben.' : 'Nur direkt auf dem Gerät verfügbar (Android-App oder localhost), nicht über das Netzwerk per http.'}</p>
       {:else}
         <div class="row">
           {#if camera.on}
@@ -875,7 +952,7 @@
               {camera.busy ? 'Richte aus …' : 'Automatisch ausrichten'}
             </button>
             <label class="check" title="Alle 3 s kleine Korrektur: der Versatz hängt vom Abstand ab"
-              ><input type="checkbox" bind:checked={camera.track} /> Nachführen</label
+              ><input type="checkbox" bind:checked={camera.track} onchange={() => command('track', camera.track)} /> Nachführen</label
             >
           </div>
           <p class="hint">
@@ -927,6 +1004,12 @@
       {/if}
       <p class="hint">Während einer Messung werden Lage, GPS und Kamera-Ausrichtung jede Sekunde mitgeschrieben (sensors.jsonl), außerdem an jeder Markierung und im Foto.</p>
     </Section>
+
+    {#if remote.available}
+      <Section id="fern" title="Fernsteuerung" tab="mehr" current={tab} open={false}>
+        <Remote />
+      </Section>
+    {/if}
 
     <!-- Calibration ------------------------------------------------------->
     <Section id="halo" title="Halo-Korrektur" tab="mehr" current={tab}>
@@ -999,6 +1082,12 @@
 </main>
 
 <style>
+  .links {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0 28px;
+  }
   .view {
     position: relative;
   }

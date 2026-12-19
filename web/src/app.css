@@ -32,6 +32,14 @@ header {
 .rec i { width: 9px; height: 9px; border-radius: 50%; background: var(--red); animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: 0.3; } }
 
+.remotebar {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 4px 14px; background: rgb(70 167 88 / 0.18); color: #a8efb4; font-size: 14px; min-height: 34px;
+}
+.remotebar b { font-family: var(--mono); user-select: all; }
+.remotebar button { padding: 4px 14px; }
+.remotebar.lost { background: rgb(229 72 77 / 0.18); color: #ff8f93; }
+
 main { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
 .view { display: flex; flex-direction: column; gap: 10px; padding: 14px; min-height: 0; min-width: 0; }
 .readouts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }

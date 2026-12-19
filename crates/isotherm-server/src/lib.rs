@@ -9,6 +9,7 @@ pub mod export;
 pub mod launch;
 pub mod logbuf;
 pub mod pipeline;
+pub mod remote;
 pub mod session;
 pub mod ui;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -25,7 +26,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
@@ -72,11 +73,14 @@ pub async fn serve(
         .route("/ws", get(ws_handler))
         .merge(api::routes());
     let app = ui::attach(app, opts.ui, opts.web).with_state(shared.clone());
+    let remote = remote::Remote::new(listener.local_addr()?.ip().is_loopback());
+    let app = remote.attach(app);
 
     tracing::info!("listening on http://{}", listener.local_addr()?);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await?;
+    remote.stop();
 
     // Close a running session cleanly so session.json has its end time.
     let rec = shared.pipeline.lock().unwrap().recorder.take();
@@ -86,8 +90,21 @@ pub async fn serve(
     Ok(())
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_frames(socket, shared))
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    cut: Option<Extension<remote::Cut>>,
+    State(shared): State<Shared>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| async move {
+        match cut {
+            // Another device: until remote control is switched off.
+            Some(Extension(cut)) => tokio::select! {
+                _ = stream_frames(socket, shared) => {}
+                _ = cut.wait() => {}
+            },
+            None => stream_frames(socket, shared).await,
+        }
+    })
 }
 
 async fn stream_frames(mut socket: WebSocket, shared: Shared) {

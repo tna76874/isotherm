@@ -20,6 +20,12 @@ synthetische Stimme, nachgestellte Sensorwerte), nicht aus einer echten Messung.
 | <img src="bilder/handy-optionen.png" width="300" alt="Reiter Kamera mit Feinjustage"> | <img src="bilder/handy-anzeige.png" width="300" alt="Farben und Darstellung"> |
 | „Mehr Optionen“: Reiter unten, das Bild bleibt sichtbar. | Farben und Darstellung. |
 
+## Fernsteuerung
+
+| Am Handy einschalten | Im Browser des PCs |
+|---|---|
+| <img src="bilder/handy-fernsteuerung.png" width="260" alt="Adresse für das andere Gerät"> | <img src="bilder/pc-fernsteuerung.png" width="560" alt="Messung vom PC aus steuern"> |
+
 ## Live am PC, alle Optionen
 
 ![Live-Ansicht mit allen Optionen](bilder/pc-live.png)

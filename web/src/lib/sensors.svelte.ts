@@ -2,6 +2,8 @@
 // screen rotation and GPS. They tag measurements and photos; the screen
 // rotation also turns the thermal image so it stays upright like the camera.
 
+import { command } from './remote.svelte'
+
 export interface Pose {
   /** Tilt forward/backward, degrees (−180..180); 90 = phone upright. */
   beta: number
@@ -86,6 +88,7 @@ let watch: number | null = null
 
 /** GPS on/off; Android asks for the location permission the first time. */
 export function setGps(on: boolean) {
+  if (command('gps', on)) return
   sensors.gpsOn = on
   sensors.gpsError = ''
   if (!on) {
