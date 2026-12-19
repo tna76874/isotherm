@@ -11,4 +11,4 @@ export const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString('de-DE')
 export const fmtDate = (ms: number) =>
   new Date(ms).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-export const kindLabel: Record<string, string> = { location: 'Ort', mark: 'Markierung', photo: 'Foto' }
+export const kindLabel: Record<string, string> = { location: 'Ort', mark: 'Markierung', photo: 'Foto', voice: 'Ton' }

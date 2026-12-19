@@ -11,6 +11,10 @@ declare global {
       copyText?(label: string, text: string): void
       /** Screen rotation from Android, degrees (0, 90, 180, 270) like screen.orientation.angle. */
       screenRotation?(): number
+      /** Sound track recorded by the app itself (goes on with the screen off). */
+      audioStart?(sessionId: string, startMs: number): string
+      audioStop?(): string
+      audioState?(): string
     }
   }
 }

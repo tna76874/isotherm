@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -44,6 +45,106 @@ class ServerService : Service() {
             private set
 
         fun isCamera(d: UsbDevice?) = d != null && d.vendorId == VID && d.productId == PID
+
+        /** The running service (same process as the activity), for the sound track. */
+        @Volatile
+        var instance: ServerService? = null
+            private set
+    }
+
+    // --- sound track of a measurement ----------------------------------------------
+    // Recorded here rather than in the web view, so it goes on with the screen off.
+
+    private var audio: MediaRecorder? = null
+    private var audioSession = ""
+    private var audioStart = 0L
+    private var audioName = ""
+
+    /**
+     * Starts recording into the session folder as voice-<startMs>.ogg (or .aac
+     * before Android 10): both are streams, so an abrupt end keeps what was
+     * recorded. Returns "" or an error.
+     */
+    @Synchronized
+    fun startAudio(sessionId: String, startMs: Long): String {
+        if (audio != null) return ""
+        if (!Permissions.granted(this, android.Manifest.permission.RECORD_AUDIO)) return "permission"
+        val base = storageDir ?: return "Kein Speicherort"
+        val dir = File(base, "sessions/$sessionId")
+        if (sessionId.contains('/') || !dir.isDirectory) return "Messung $sessionId nicht gefunden"
+        val ogg = Build.VERSION.SDK_INT >= 29
+        val name = "voice-$startMs.${if (ogg) "ogg" else "aac"}"
+        @Suppress("DEPRECATION")
+        val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+        return try {
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            if (ogg) {
+                r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                r.setAudioEncodingBitRate(32_000)
+            } else {
+                r.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
+                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                r.setAudioEncodingBitRate(64_000)
+            }
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(if (ogg) 48_000 else 44_100)
+            r.setOutputFile(File(dir, name).absolutePath)
+            r.prepare()
+            foreground(microphone = true)
+            r.start()
+            audio = r
+            audioSession = sessionId
+            audioStart = startMs
+            audioName = name
+            Log.i(TAG, "sound track $name")
+            ""
+        } catch (e: Exception) {
+            r.release()
+            foreground(microphone = false)
+            "Mikrofon: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    /** Stops the sound track: {"session","file","start_ms","duration_ms"} or "" when none ran. */
+    @Synchronized
+    fun stopAudio(): String {
+        val r = audio ?: return ""
+        audio = null
+        val duration = System.currentTimeMillis() - audioStart
+        runCatching { r.stop() }.onFailure { Log.w(TAG, "stopping sound track: $it") }
+        r.release()
+        foreground(microphone = false)
+        return org.json.JSONObject()
+            .put("session", audioSession)
+            .put("file", audioName)
+            .put("start_ms", audioStart)
+            .put("duration_ms", duration)
+            .toString()
+    }
+
+    /** The running track as JSON (after the page was reloaded), or "". */
+    @Synchronized
+    fun audioState(): String =
+        if (audio == null) "" else org.json.JSONObject()
+            .put("session", audioSession)
+            .put("file", audioName)
+            .put("start_ms", audioStart)
+            .toString()
+
+    /** Foreground service; with the microphone type while recording sound (Android 11+). */
+    private fun foreground(microphone: Boolean) {
+        val n = notification()
+        when {
+            Build.VERSION.SDK_INT >= 34 -> startForeground(
+                1, n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    (if (microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0),
+            )
+            Build.VERSION.SDK_INT >= 30 && microphone ->
+                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            else -> startForeground(1, n)
+        }
     }
 
     private var connection: UsbDeviceConnection? = null
@@ -68,6 +169,7 @@ class ServerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         val data = chooseDataDir()
         val p = Native.start(data.absolutePath, PORT)
         port = if (p > 0) p else PORT
@@ -90,12 +192,7 @@ class ServerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val notification = notification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(1, notification)
-        }
+        foreground(microphone = audio != null)
         connect()
         return START_STICKY
     }
@@ -177,6 +274,8 @@ class ServerService : Service() {
     }
 
     override fun onDestroy() {
+        stopAudio()
+        instance = null
         unregisterReceiver(usbReceiver)
         disconnect()
         // Ends a running recording cleanly (session.json gets its end time).

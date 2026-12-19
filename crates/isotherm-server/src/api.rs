@@ -28,6 +28,13 @@ pub fn routes() -> Router<Shared> {
         .route("/api/session/stop", post(stop_session))
         .route("/api/session/marker", post(add_marker))
         .route("/api/session/sensors", post(add_sensors))
+        .route("/api/session/now", get(session_now))
+        .route(
+            "/api/sessions/{id}/voice",
+            // A sound track over a whole measurement: opus is ~15 MB per hour.
+            post(add_voice).layer(axum::extract::DefaultBodyLimit::max(1 << 30)),
+        )
+        .route("/api/sessions/{id}/audio/{name}", get(get_audio))
         .route("/api/sessions", get(list_sessions))
         // A measurement can be gigabytes: no body limit.
         .route(
@@ -256,11 +263,104 @@ async fn add_marker(State(s): State<Shared>, Json(req): Json<MarkerReq>) -> Resp
         note: req.note,
         kind: req.kind,
         sensors: req.sensors,
+        audio: None,
+        duration_ms: None,
     };
     match rec.add_marker(&m) {
         Ok(()) => Json(m).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+/// Server time and the last frame: where a voice note begins (the client asks
+/// when it starts recording and sends both back with the audio).
+async fn session_now(State(s): State<Shared>) -> Json<serde_json::Value> {
+    let seq = s.pipeline.lock().unwrap().last_seq;
+    Json(json!({ "time_ms": now_ms(), "seq": seq }))
+}
+
+#[derive(Deserialize)]
+struct VoiceReq {
+    /// Server time when speaking began (from /api/session/now).
+    start_ms: u64,
+    seq: u32,
+    duration_ms: u64,
+    /// File type the browser recorded: webm, ogg, m4a, mp4, wav.
+    ext: String,
+    #[serde(default)]
+    sensors: Option<String>,
+}
+
+/// Stores a voice note in a session (also just after it ended) and marks
+/// where it began, so it belongs to the frames recorded meanwhile.
+async fn add_voice(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<VoiceReq>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    let name = format!("voice-{}.{}", q.start_ms, q.ext);
+    if session::audio_mime(&name).is_none() || q.ext.contains(['/', '\\', '.']) {
+        return err(StatusCode::BAD_REQUEST, "unknown audio type");
+    }
+    if body.is_empty() {
+        // The Android app records natively straight into the session folder
+        // (keeps running with the screen off) and only registers the file.
+        if !dir.join(&name).is_file() {
+            return err(StatusCode::BAD_REQUEST, "empty recording");
+        }
+    } else if let Err(e) = std::fs::write(dir.join(&name), &body) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let m = Marker {
+        time_ms: q.start_ms,
+        time: local_time(q.start_ms),
+        seq: q.seq,
+        label: "Tonspur".into(),
+        note: String::new(),
+        kind: "voice".into(),
+        sensors: q.sensors.and_then(|t| serde_json::from_str(&t).ok()),
+        audio: Some(name),
+        duration_ms: Some(q.duration_ms),
+    };
+    let mut p = s.pipeline.lock().unwrap();
+    let res = match p.recorder.as_mut() {
+        Some(rec) if rec.meta.id == id => rec.add_marker(&m),
+        _ => {
+            drop(p);
+            session::append_marker(&dir, &m)
+        }
+    };
+    match res {
+        Ok(()) => Json(m).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// A sound track of a session (with Range requests, so playback can start
+/// anywhere in a long track).
+async fn get_audio(
+    State(s): State<Shared>,
+    Path((id, name)): Path<(String, String)>,
+    req: axum::extract::Request,
+) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    let Some(mime) = session::audio_mime(&name) else {
+        return err(StatusCode::NOT_FOUND, "no such file");
+    };
+    if !name.starts_with("voice-") || name.contains(['/', '\\']) || name.contains("..") {
+        return err(StatusCode::NOT_FOUND, "no such file");
+    }
+    use tower::ServiceExt;
+    let file = tower_http::services::ServeFile::new_with_mime(dir.join(&name), &mime.parse().unwrap());
+    // ServeFile cannot fail (Infallible); errors are already responses.
+    let Ok(r) = file.oneshot(req).await;
+    r.into_response()
 }
 
 /// Phone sensor data during a recording: stored with the sequence number of

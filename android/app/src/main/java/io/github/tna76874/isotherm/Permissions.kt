@@ -30,6 +30,10 @@ object Permissions {
             "Kamera des Handys",
             "Für das Kamerabild, über das das Wärmebild gelegt wird.",
         ),
+        MICROPHONE(
+            "Mikrofon",
+            "Für Sprachnotizen während einer Messung (Diktiergerät).",
+        ),
         LOCATION(
             "Standort (GPS)",
             "Damit Messungen und Bilder einen Ort bekommen.",
@@ -49,6 +53,7 @@ object Permissions {
 
     private fun runtime(item: Item): Array<String> = when (item) {
         Item.CAMERA -> arrayOf(Manifest.permission.CAMERA)
+        Item.MICROPHONE -> arrayOf(Manifest.permission.RECORD_AUDIO)
         Item.LOCATION -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         Item.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
         Item.FILES -> if (Build.VERSION.SDK_INT < 30) arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE) else emptyArray()

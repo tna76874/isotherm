@@ -98,6 +98,9 @@ export interface Marker {
   kind: string
   /** Phone sensors at that moment (see sensors.svelte.ts). */
   sensors?: Record<string, unknown>
+  /** Voice note (kind "voice"): file in the session, length. */
+  audio?: string
+  duration_ms?: number
 }
 
 export interface CalibrationReport {
@@ -144,6 +147,10 @@ export function importSession(file: File, onProgress: (fraction: number) => void
     x.send(file)
   })
 }
+
+/** URL of a voice note of a session. */
+export const audioUrl = (id: string, name: string) =>
+  `/api/sessions/${encodeURIComponent(id)}/audio/${encodeURIComponent(name)}`
 
 export const api = {
   status: () => call<Status>('GET', '/api/status'),

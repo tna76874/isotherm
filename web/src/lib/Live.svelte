@@ -32,6 +32,7 @@
     GOOD_SCORE,
   } from './camera.svelte'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
+  import { voice, voiceSupported, startVoice, stopVoice, resumeVoice, saveVoiceSettings } from './voice.svelte'
 
   interface Props {
     onopensession?: (id: string) => void
@@ -111,6 +112,8 @@
   const heldSideways = $derived(
     !!sensors.pose && Math.abs(sensors.pose.gamma) > 55 && Math.abs(sensors.pose.beta) < 35,
   )
+
+  onMount(() => resumeVoice())
 
   /** Sensor data stored with markers and in the recording. */
   const sensorData = () => sensorRecord({ view_turn: view.turn, camera: alignInfo(sensors.screenAngle) })
@@ -282,6 +285,7 @@
     try {
       const meta = await api.startSession(sessionName, sessionNotes, recordEvery)
       markers = []
+      if (voice.auto && voiceSupported()) startVoice(meta.id)
       // The analysis opens with the measuring regions placed here.
       if (regions.length) await api.putAnalysis(meta.id, { regions, from: 0 }).catch(() => {})
       if (place.trim()) await addMarker('location', place.trim())
@@ -293,6 +297,8 @@
 
   async function stopSession() {
     sessionError = ''
+    // A note being spoken still belongs to this measurement.
+    await stopVoice()
     try {
       const meta = await api.stopSession()
       lastStopped = meta.id
@@ -365,10 +371,24 @@
       {#if fullscreen && recording}
         <span class="rec"><i></i> REC {fmtDuration(now - recording.started_ms)}</span>
       {/if}
+      {#if recording && voiceSupported()}
+        <button
+          class="voice"
+          class:active={voice.active}
+          disabled={voice.busy}
+          onclick={() => (voice.active ? stopVoice() : startVoice(recording!.id))}
+          title={voice.active
+            ? 'Ton läuft (Diktiergerät) – tippen zum Ausschalten'
+            : 'Ton einschalten: was gesagt wird, gehört zu den Bildern, die gleichzeitig entstehen'}
+        >
+          {#if voice.active}🎙 {fmtDuration(now - voice.localStart)}{:else}🎙<span class="lbl"> Ton an</span>{/if}
+        </button>
+      {/if}
       <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
       <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
       <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕' : '⤢'}<span class="lbl"> {fullscreen ? 'Vollbild beenden' : 'Vollbild'}</span></button>
     </div>
+    {#if voice.error}<CopyError text={voice.error} context="Sprachnotiz" />{/if}
     <div class="image" style:--ar={viewAspect} ondblclick={() => !tool && toggleFullscreen()} role="presentation">
       <Viewer
         {frame}
@@ -459,6 +479,11 @@
           </select>
         </label>
         <label>Ort <input bind:value={place} placeholder="optional, z. B. Prüfstand 2" /></label>
+        {#if voiceSupported()}
+          <label class="check" title="Was während der Messung gesagt wird, gehört zu den Bildern, die gleichzeitig entstehen. Mit 🎙 über dem Bild aus- und wieder einschalten."
+            ><input type="checkbox" bind:checked={voice.auto} onchange={saveVoiceSettings} /> Ton mitschneiden (Diktiergerät)</label
+          >
+        {/if}
         <button class="primary rec-btn" onclick={startSession} disabled={!status?.camera.connected}>
           ● Messung starten
         </button>
@@ -776,6 +801,13 @@
     .view:not(.fs) .readouts :global(b) {
       font-size: 13px;
     }
+  }
+  .toolbar .voice.active {
+    background: var(--red);
+    border-color: var(--red);
+    color: #fff;
+    font-variant-numeric: tabular-nums;
+    animation: none;
   }
   @media (max-width: 820px) {
     /* Phone: the toolbar fits in one row. */

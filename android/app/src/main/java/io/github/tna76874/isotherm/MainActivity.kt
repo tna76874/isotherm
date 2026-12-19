@@ -51,7 +51,7 @@ import kotlin.concurrent.thread
 /** Shows the Isotherm web UI served by [ServerService] on the device itself. */
 class MainActivity : Activity() {
     private companion object {
-        const val REQUEST_FILE = 42
+        const val REQUEST_FILE = 4711
     }
 
     private lateinit var web: WebView
@@ -105,16 +105,23 @@ class MainActivity : Activity() {
                     setFullscreen(false)
                 }
 
-                // Phone camera for the web UI (getUserMedia); only video is ever granted.
+                // Phone camera (overlay) and microphone (voice notes) for the web UI
+                // (getUserMedia); nothing else is ever granted.
                 override fun onPermissionRequest(request: PermissionRequest) {
-                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE !in request.resources) {
+                    val wanted = mediaResources(request)
+                    if (wanted.isEmpty()) {
                         request.deny()
-                    } else if (Permissions.granted(this@MainActivity, Manifest.permission.CAMERA)) {
-                        request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                        return
+                    }
+                    val missing = wanted.mapNotNull { mediaItem(it) }.filter {
+                        Permissions.state(this@MainActivity, it) != Permissions.State.GRANTED
+                    }
+                    if (missing.isEmpty()) {
+                        request.grant(wanted.toTypedArray())
                     } else {
                         pendingMedia?.deny()
                         pendingMedia = request
-                        Permissions.request(this@MainActivity, Permissions.Item.CAMERA)
+                        Permissions.request(this@MainActivity, missing.first())
                     }
                 }
 
@@ -218,12 +225,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        pendingMedia?.let {
-            if (Permissions.granted(this, Manifest.permission.CAMERA)) {
-                it.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
-            } else {
-                it.deny()
-            }
+        pendingMedia?.let { req ->
+            val wanted = mediaResources(req)
+            val ok = wanted.mapNotNull { mediaItem(it) }.all { Permissions.state(this, it) == Permissions.State.GRANTED }
+            if (ok && wanted.isNotEmpty()) req.grant(wanted.toTypedArray()) else req.deny()
             pendingMedia = null
         }
         pendingGeo?.let { (origin, cb) ->
@@ -231,6 +236,17 @@ class MainActivity : Activity() {
             pendingGeo = null
         }
         permissionsView?.refresh()
+    }
+
+    /** The camera/microphone part of a WebView media request. */
+    private fun mediaResources(r: PermissionRequest) = r.resources.filter {
+        it == PermissionRequest.RESOURCE_VIDEO_CAPTURE || it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+    }
+
+    private fun mediaItem(resource: String) = when (resource) {
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Permissions.Item.CAMERA
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Permissions.Item.MICROPHONE
+        else -> null
     }
 
     private fun load() {
@@ -335,6 +351,23 @@ class MainActivity : Activity() {
         /** How the screen is turned, degrees like screen.orientation.angle (0, 90, 180, 270). */
         @JavascriptInterface
         fun screenRotation(): Int = rotationDegrees()
+
+        /** Starts the measurement's sound track; "" or an error ("permission": asked for it). */
+        @JavascriptInterface
+        fun audioStart(sessionId: String, startMs: Long): String {
+            val s = ServerService.instance ?: return "Dienst läuft nicht"
+            val r = s.startAudio(sessionId, startMs)
+            if (r == "permission") main.post { Permissions.request(this@MainActivity, Permissions.Item.MICROPHONE) }
+            return r
+        }
+
+        /** Stops the sound track: JSON with file, start and length, or "". */
+        @JavascriptInterface
+        fun audioStop(): String = ServerService.instance?.stopAudio() ?: ""
+
+        /** The running sound track as JSON, or "". */
+        @JavascriptInterface
+        fun audioState(): String = ServerService.instance?.audioState() ?: ""
 
         /** Permission states as JSON: {"usb":"granted|missing|no_device", "camera":…, …}. */
         @JavascriptInterface

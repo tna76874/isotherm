@@ -7,7 +7,7 @@
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
   import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
-  import { api, importSession, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { api, importSession, audioUrl, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
@@ -227,6 +227,48 @@
     const ib = k + 1 < ix.length ? ix[k + 1] : last
     const tb = k + 1 < ts.length ? ts[k + 1] : ts[ts.length - 1]
     return ib > ix[k] ? ts[k] + ((tb - ts[k]) * (i - ix[k])) / (ib - ix[k]) : ts[k]
+  }
+
+  // --- sound tracks (Diktiergerät) --------------------------------------------------
+  // Played along with the frames at 1×: the track covering the current frame
+  // runs from the matching point and is pulled back if it drifts.
+  const tracks = $derived(markers.filter((m) => m.audio && m.duration_ms))
+  let soundOn = $state(true)
+  let sound: HTMLAudioElement | null = null
+  let soundSrc = ''
+  $effect(() => {
+    const t = timeOf(cur)
+    const on = playing && speed === 1 && soundOn
+    untrack(() => syncSound(t, on))
+  })
+  $effect(() => () => sound?.pause())
+  function syncSound(t: number, on: boolean) {
+    const tr = on && meta ? tracks.find((m) => t >= m.time_ms && t < m.time_ms + m.duration_ms!) : undefined
+    if (!tr) {
+      if (sound && !sound.paused) sound.pause()
+      return
+    }
+    sound ??= new Audio()
+    const src = audioUrl(meta!.id, tr.audio!)
+    const at = (t - tr.time_ms) / 1000
+    if (soundSrc !== src) {
+      soundSrc = src
+      sound.src = src
+      sound.currentTime = at
+      sound.play().catch(() => {})
+    } else if (sound.paused) {
+      sound.currentTime = at
+      sound.play().catch(() => {})
+    } else if (Math.abs(sound.currentTime - at) > 0.5) {
+      sound.currentTime = at
+    }
+  }
+  /** Plays a sound track with its frames. */
+  function playTrack(m: Marker) {
+    seekTime(m.time_ms)
+    speed = 1
+    soundOn = true
+    playing = true
   }
 
   // --- display -----------------------------------------------------------------
@@ -571,6 +613,12 @@
             <select bind:value={speed} title="Geschwindigkeit">
               {#each [0.25, 0.5, 1, 2, 5, 10, 30] as s (s)}<option value={s}>{s}×</option>{/each}
             </select>
+            {#if tracks.length}
+              <button class="sound" class:active={soundOn} onclick={() => (soundOn = !soundOn)}
+                title={soundOn ? 'Ton aus (läuft bei 1× mit den Bildern)' : 'Ton an (läuft bei 1× mit den Bildern)'}
+                >{soundOn ? '🔊' : '🔇'}</button
+              >
+            {/if}
             <input type="range" min="0" max={last} bind:value={cur} />
             <span class="pos">
               {fmtDuration(timeOf(cur) - meta.started_ms)} · {fmtTime(timeOf(cur))} · Bild {cur + 1}/{frames}
@@ -688,10 +736,13 @@
             <ul class="markers">
               {#each markers as m (m.time_ms)}
                 <li>
+                  {#if m.audio}
+                    <button class="play-track" onclick={() => playTrack(m)} title="Mit den Bildern abspielen">▶</button>
+                  {/if}
                   <button class="link" onclick={() => seekTime(m.time_ms)}>
                     <time>{fmtDuration(m.time_ms - meta.started_ms)}</time>
                     <span class="kind {m.kind}">{kindLabel[m.kind] ?? m.kind}</span>
-                    {m.label}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
+                    {m.label}{#if m.duration_ms}<em> · {fmtDuration(m.duration_ms)}</em>{/if}{#if m.note && m.kind !== 'location'}<em> · {m.note}</em>{/if}
                   </button>
                 </li>
               {/each}
@@ -971,6 +1022,15 @@
   }
   .dim {
     opacity: 0.45;
+  }
+  .markers li:has(.play-track) {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .play-track {
+    flex: none;
+    min-width: 36px;
   }
   .markers button.link {
     flex-direction: row;

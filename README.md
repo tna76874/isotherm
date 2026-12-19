@@ -369,6 +369,25 @@ und in `dropped` gezählt; das Livebild läuft weiter.
 Formatdetails: `crates/isotherm-core/src/record.rs` (Aufnahme),
 `flatfield.rs` (Kalibrierung), `lib.rs` (`wire`, WebSocket-Paket).
 
+## Diktiergerät (Ton zur Messung)
+
+Mit **„Ton mitschneiden“** (im Bereich *Messung*, normalerweise an) läuft beim
+Start einer Messung das Mikrofon mit: Was man sagt, gehört zu den Bildern, die
+gleichzeitig entstehen. Über dem Bild zeigt **🎙 0:42** die laufende Tonspur;
+antippen schaltet den Ton aus, nochmal antippen wieder an (jedes Stück wird eine
+eigene Tonspur an der richtigen Stelle).
+
+In der Android-App nimmt die App selbst auf – der Ton läuft auch bei
+ausgeschaltetem Bildschirm weiter (Android zeigt dann das Mikrofon-Symbol). Die
+Freigabe „Mikrofon“ steht mit auf dem Freigaben-Schirm. Im Browser am PC nimmt
+die Seite auf, solange sie offen ist.
+
+In der Auswertung läuft der Ton beim Abspielen mit 1× synchron zu den Bildern
+(🔊/🔇 neben der Geschwindigkeit); unter *Notizen und Markierungen* spielt ▶ eine
+Tonspur ab der Stelle ab, an der sie beginnt. Die Tonspuren liegen als
+`voice-<zeit>.ogg/.webm` in der Messung und sind in Rohdaten-Export und Import
+enthalten.
+
 ## Messungen auf ein anderes Gerät bringen
 
 In der Messung **„⤓ Rohdaten“** laden (eine `.tar`-Datei mit allen Rohdaten),

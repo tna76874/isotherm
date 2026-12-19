@@ -109,6 +109,7 @@ ul.sessions li { border-top: 1px solid var(--line); }
 .kind.location { background: rgb(127 212 255 / 0.15); color: var(--cold); }
 .kind.mark { background: rgb(240 138 36 / 0.18); color: var(--accent); }
 .kind.photo { background: rgb(70 167 88 / 0.18); color: #7ee08f; }
+.kind.voice { background: rgb(180 140 255 / 0.18); color: #c9b3ff; }
 
 @media (max-width: 820px) {
   /* Narrow (phone upright): the page scrolls as a whole, image on top. */

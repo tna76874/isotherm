@@ -80,6 +80,12 @@ pub struct Marker {
     /// Phone sensors at that moment (orientation, GPS, …), as sent by the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensors: Option<serde_json::Value>,
+    /// Voice note (kind "voice"): audio file in the session folder; the marker
+    /// time is where speaking began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -387,6 +393,30 @@ pub fn dir_size(dir: &Path) -> u64 {
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.len())
         .sum()
+}
+
+/// Appends a marker to a stored (not recording) session.
+pub fn append_marker(dir: &Path, m: &Marker) -> io::Result<()> {
+    let mut f = OpenOptions::new().create(true).append(true).open(dir.join("markers.jsonl"))?;
+    writeln!(f, "{}", serde_json::to_string(m).map_err(io::Error::other)?)?;
+    f.sync_data()?;
+    let mut meta = read_meta(dir)?;
+    meta.markers += 1;
+    let tmp = dir.join("session.json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?)?;
+    fs::rename(tmp, dir.join("session.json"))
+}
+
+/// Audio formats a browser records voice notes in, by file extension.
+pub fn audio_mime(name: &str) -> Option<&'static str> {
+    Some(match name.rsplit_once('.')?.1 {
+        "webm" => "audio/webm",
+        "ogg" => "audio/ogg",
+        "m4a" | "mp4" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        _ => return None,
+    })
 }
 
 /// Resolves a session id to its directory, refusing path tricks.
