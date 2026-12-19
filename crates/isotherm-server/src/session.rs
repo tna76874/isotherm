@@ -57,6 +57,23 @@ pub struct SessionMeta {
     pub markers: u64,
     /// Flat-field files in this directory, by the first frame they apply to.
     pub flatfields: Vec<FlatfieldRef>,
+    /// How the image was shown while measuring (frames are stored as the
+    /// sensor gives them). A new entry whenever it changed, e.g. because the
+    /// phone was turned. Empty in recordings made before this was stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orientation: Vec<Orientation>,
+}
+
+/// Upright view of the sensor image: mirrored first, then turned clockwise.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Orientation {
+    /// Applies from this frame on.
+    #[serde(default)]
+    pub from_seq: u32,
+    /// Clockwise quarter turns, 0 to 3.
+    pub turn: u8,
+    #[serde(default)]
+    pub flip: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,6 +130,8 @@ pub struct Recorder {
     /// Frames recorded lately (sequence number, time): a camera picture is
     /// only stored for a frame that is in the recording.
     recent: std::collections::VecDeque<(u32, u64)>,
+    /// All frames recorded, to give each one a camera picture in the end.
+    recorded: Vec<(u32, u64)>,
     /// camera.mjpg (pictures one after another) and camera.jsonl (index).
     camera: Option<(fs::File, fs::File, u64)>,
 }
@@ -135,6 +154,46 @@ pub struct CameraPic {
     pub b: [f32; 2],
     pub mode: String,
     pub strength: f32,
+    /// Not 0: no picture was taken with this frame, so it refers to the
+    /// closest one, taken this many milliseconds later (negative: earlier).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dt_ms: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+/// A frame without its own picture refers to the closest one at most this
+/// far away. Longer gaps mean the camera was off.
+const CAMERA_GAP_MS: u64 = 2000;
+
+/// Index with one entry per recorded frame: frames without their own picture
+/// refer to the closest one. `pics` and `frames` in order of time.
+fn complete_camera(frames: &[(u32, u64)], pics: &[CameraPic]) -> Vec<CameraPic> {
+    let mut next = 0;
+    frames
+        .iter()
+        .filter_map(|&(seq, time)| {
+            while next < pics.len() && pics[next].time_ms < time {
+                next += 1;
+            }
+            let near = [next.checked_sub(1), Some(next)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| pics.get(i))
+                .min_by_key(|p| p.time_ms.abs_diff(time))?;
+            if near.seq == seq {
+                return Some(near.clone());
+            }
+            (near.time_ms.abs_diff(time) <= CAMERA_GAP_MS).then(|| CameraPic {
+                seq,
+                time_ms: time,
+                dt_ms: near.time_ms as i64 - time as i64,
+                ..near.clone()
+            })
+        })
+        .collect()
 }
 
 pub fn local_time(ms: u64) -> String {
@@ -215,6 +274,7 @@ impl Recorder {
             dropped: 0,
             markers: 0,
             flatfields: Vec::new(),
+            orientation: Vec::new(),
         };
 
         let counters = Arc::new(Mutex::new(Counters::default()));
@@ -257,6 +317,7 @@ impl Recorder {
             counters,
             every: every.max(1),
             recent: Default::default(),
+            recorded: Vec::new(),
             camera: None,
             seen: 0,
         };
@@ -277,6 +338,7 @@ impl Recorder {
             self.recent.pop_front();
         }
         self.recent.push_back((seq, time_ms));
+        self.recorded.push((seq, time_ms));
         if let Some(tx) = &self.tx {
             match tx.try_send(Job::Frame(frame.clone(), seq, time_ms)) {
                 Ok(()) => {}
@@ -285,6 +347,41 @@ impl Recorder {
                 }
             }
         }
+    }
+
+    /// First recorded frame; every `record_every`-th from there is recorded.
+    pub fn first_seq(&self) -> Option<u32> {
+        self.recorded.first().map(|f| f.0)
+    }
+
+    /// Notes how the image is shown from frame `o.from_seq` on.
+    pub fn set_orientation(&mut self, o: Orientation) -> io::Result<()> {
+        let list = &mut self.meta.orientation;
+        match list.last_mut() {
+            Some(l) if l.turn == o.turn && l.flip == o.flip => return Ok(()),
+            Some(l) if l.from_seq == o.from_seq => *l = o,
+            _ => list.push(o),
+        }
+        self.write_meta()
+    }
+
+    /// Gives every recorded frame an entry in camera.jsonl.
+    fn finish_camera(&mut self) -> io::Result<()> {
+        if self.camera.take().is_none() {
+            return Ok(());
+        }
+        let path = self.dir.join("camera.jsonl");
+        let mut pics: Vec<CameraPic> =
+            fs::read_to_string(&path)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        pics.sort_by_key(|p| (p.time_ms, p.seq));
+        let mut text = Vec::new();
+        for p in complete_camera(&self.recorded, &pics) {
+            serde_json::to_writer(&mut text, &p).map_err(io::Error::other)?;
+            text.push(b'\n');
+        }
+        let tmp = self.dir.join("camera.jsonl.tmp");
+        fs::write(&tmp, text)?;
+        fs::rename(tmp, path)
     }
 
     /// Stores a flat-field that applies from frame `seq` on.
@@ -366,6 +463,10 @@ impl Recorder {
         drop(self.tx.take());
         if let Some(h) = self.writer.take() {
             let _ = h.join();
+        }
+        // The pictures themselves are safe already; the recording still ends.
+        if let Err(e) = self.finish_camera() {
+            tracing::error!("could not complete camera.jsonl: {e}");
         }
         self.meta.ended_ms = Some(now_ms);
         self.meta.ended = Some(local_time(now_ms));
@@ -648,6 +749,63 @@ fn place(sessions: &Path, tmp: &Path, top: String) -> Result<String, ImportError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_frame_gets_a_camera_picture() {
+        let data = std::env::temp_dir().join(format!("isotherm-campics-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let mut rec = Recorder::start(&data, "", "", 2, Camera::default(), 1_000_000, None).unwrap();
+        let frame = ThermalFrame { width: WIDTH, height: HEIGHT, raw: vec![19000; WIDTH * HEIGHT] };
+        // Every 2nd of 25 fps; the camera goes off after 4 s.
+        for i in 0..200u32 {
+            rec.push(&frame, 10 + i, 1_000_000 + i as u64 * 40);
+            let pic = CameraPic {
+                seq: 10 + i,
+                time_ms: 0,
+                off: 0,
+                len: 0,
+                width: if i % 10 == 0 { 1280 } else { 640 },
+                height: 480,
+                a: [1.0, 0.0, 0.0, 1.0],
+                b: [0.0; 2],
+                mode: "blend".into(),
+                strength: 0.5,
+                dt_ms: 0,
+            };
+            // One frame without a picture now and then, none at the start.
+            if (3..100).contains(&i) && i % 14 != 0 {
+                let stored = rec.add_camera(&[0xff, 0xd8, i as u8], pic).unwrap();
+                assert_eq!(stored.is_some(), i % 2 == 0, "only recorded frames");
+            }
+        }
+        assert_eq!(rec.first_seq(), Some(10));
+        rec.set_orientation(Orientation { from_seq: 10, turn: 1, flip: false }).unwrap();
+        rec.set_orientation(Orientation { from_seq: 50, turn: 1, flip: false }).unwrap();
+        rec.set_orientation(Orientation { from_seq: 90, turn: 2, flip: false }).unwrap();
+        let dir = rec.dir.clone();
+        rec.stop(1_010_000).unwrap();
+        let meta = read_meta(&dir).unwrap();
+        assert_eq!(meta.orientation.len(), 2, "only changes");
+        assert_eq!(meta.orientation[1].from_seq, 90);
+
+        let pics: Vec<CameraPic> = fs::read_to_string(dir.join("camera.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // Until 2 s after the last picture (frame 96; 98 has none): every recorded frame once.
+        let want: Vec<u32> = (0..=146).step_by(2).map(|i| 10 + i).collect();
+        assert_eq!(pics.iter().map(|p| p.seq).collect::<Vec<_>>(), want);
+        let file = fs::read(dir.join("camera.mjpg")).unwrap();
+        for p in &pics {
+            let i = p.seq - 10;
+            let own = (4..100).contains(&i) && i % 14 != 0;
+            assert_eq!(p.dt_ms == 0, own, "frame {i}");
+            let jpeg = &file[p.off as usize..(p.off + p.len) as usize];
+            assert_eq!(jpeg[2] as i64, i as i64 + p.dt_ms / 40, "frame {i} shows that picture");
+        }
+        fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn slugs() {

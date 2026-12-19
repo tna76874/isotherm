@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { toSensor, toView, viewSize, uvAffine, compose, invert } from '../src/lib/orient.ts'
+import { toSensor, toView, viewSize, uvAffine, compose, invert, orientOf } from '../src/lib/orient.ts'
 
 test('view and sensor mapping are inverse for every orientation', () => {
   const w = 6, h = 4
@@ -51,4 +51,15 @@ test('uv mapping matches the pixel mapping for every orientation', () => {
         assert.ok(Math.abs(back.M[0] - 1) + Math.abs(back.M[1]) + Math.abs(back.m[0]) + Math.abs(back.m[1]) < 1e-9)
       }
     }
+})
+
+test('orientation is recovered from the camera transform', () => {
+  // Alignment as in practice: smaller, shifted, up to 10° rotated.
+  for (const deg of [-10, 0, 10])
+    for (const flip of [false, true])
+      for (let turn = 0; turn < 4; turn++) {
+        const c = 0.6 * Math.cos((deg * Math.PI) / 180), s = 0.6 * Math.sin((deg * Math.PI) / 180)
+        const view = { M: [c, s, -s, c], m: [0.2, 0.15] }
+        assert.deepEqual(orientOf(compose(view, uvAffine({ flip, turn }))), { flip, turn })
+      }
 })

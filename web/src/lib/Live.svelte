@@ -33,7 +33,7 @@
     cameraVideo,
   } from './camera.svelte'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
-  import { camrec, capture, resetCamrec, saveCamrecSettings } from './camrec.svelte'
+  import { camrec, capture, flushCamrec, resetCamrec, saveCamrecSettings } from './camrec.svelte'
   import { voice, voiceSupported, startVoice, stopVoice, resumeVoice, saveVoiceSettings } from './voice.svelte'
 
   interface Props {
@@ -89,7 +89,7 @@
     const ov = camOverlay, f = frame
     if (!ov || !f || !recording || !camrec.auto) return
     const v = cameraVideo()
-    if (v) untrack(() => capture(v, f.seq, ov, view))
+    if (v) untrack(() => capture(v, f.seq, ov, view, recording!))
   })
   $effect(() => {
     // Persist overlay settings when they change.
@@ -292,7 +292,7 @@
     sessionError = ''
     lastStopped = null
     try {
-      const meta = await api.startSession(sessionName, sessionNotes, recordEvery)
+      const meta = await api.startSession(sessionName, sessionNotes, recordEvery, { ...view })
       markers = []
       resetCamrec()
       if (voice.auto && voiceSupported()) startVoice(meta.id)
@@ -305,10 +305,18 @@
     poll()
   }
 
+  // The measurement keeps which way round the image was shown.
+  const viewKey = $derived(`${view.turn}:${view.flip}`)
+  $effect(() => {
+    void viewKey
+    if (recording?.id) untrack(() => api.setOrientation({ ...view }).catch(() => {}))
+  })
+
   async function stopSession() {
     sessionError = ''
     // A note being spoken still belongs to this measurement.
     await stopVoice()
+    await flushCamrec()
     try {
       const meta = await api.stopSession()
       lastStopped = meta.id
@@ -490,7 +498,7 @@
         </label>
         <label>Ort <input bind:value={place} placeholder="optional, z. B. Prüfstand 2" /></label>
         {#if cameraSupported()}
-          <label class="check" title="Bei laufender Kamera wird zu jedem gespeicherten Wärmebild das Kamerabild in voller Auflösung mitgespeichert, samt Lage unter dem Wärmebild."
+          <label class="check" title="Bei laufender Kamera wird zu jedem gespeicherten Wärmebild ein Kamerabild mitgespeichert, samt Lage unter dem Wärmebild: so oft wie möglich in voller Auflösung, dazwischen verkleinert."
             ><input type="checkbox" bind:checked={camrec.auto} onchange={saveCamrecSettings} /> Kamerabild mitspeichern (je Wärmebild)</label
           >
         {/if}
@@ -517,9 +525,9 @@
           <div class="kv"><span>Dauer</span><b>{fmtDuration(now - recording.started_ms)}</b></div>
           <div class="kv"><span>Bilder</span><b>{recording.frames.toLocaleString('de-DE')}</b></div>
           <div class="kv"><span>Größe</span><b>{fmtBytes(recording.bytes)}</b></div>
-          {#if camrec.stored || camrec.skipped}
-            <div class="kv" title="Wärmebilder mit gespeichertem Kamerabild. Übersprungen: das Handy war mit dem vorigen Bild noch nicht fertig (weniger Bilder pro Sekunde speichern hilft).">
-              <span>Kamerabilder</span><b>{camrec.stored.toLocaleString('de-DE')}{#if camrec.skipped}<span class="warn-text"> · {camrec.skipped} übersprungen</span>{/if}</b>
+          {#if camrec.stored}
+            <div class="kv" title="Gespeicherte Kamerabilder und wie viele davon in voller Auflösung; die übrigen sind verkleinert.">
+              <span>Kamerabilder</span><b>{camrec.stored.toLocaleString('de-DE')} · {camrec.full.toLocaleString('de-DE')} voll</b>
             </div>
           {/if}
           {#if camrec.error}<CopyError text={camrec.error} context="Kamerabild" />{/if}

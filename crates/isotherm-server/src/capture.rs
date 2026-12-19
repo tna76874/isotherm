@@ -96,7 +96,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(data_dir: PathBuf) -> Self {
-        let (frames, _) = broadcast::channel(4);
+        let (frames, _) = broadcast::channel(8);
         Self {
             frames,
             status: Arc::default(),

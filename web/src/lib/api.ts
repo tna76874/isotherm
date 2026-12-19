@@ -1,3 +1,4 @@
+import type { Orient } from './orient'
 import { saveUrl } from './save'
 export interface CameraStatus {
   connected: boolean
@@ -30,6 +31,8 @@ export interface RecordingStatus {
   dropped: number
   markers: number
   record_every: number
+  /** First recorded frame (every record_every-th from there), null before it. */
+  first_seq: number | null
   error: string | null
 }
 
@@ -55,6 +58,8 @@ export interface SessionMeta {
   record_every: number
   camera?: { device: string | null; card: string | null }
   flatfields?: { from_seq: number; file: string }[]
+  /** How the image was shown while measuring, from which frame on. */
+  orientation?: (Orient & { from_seq: number })[]
 }
 
 export interface Timeline {
@@ -227,8 +232,10 @@ export const api = {
   calibrate: (frames = 100, radius = 6) => call<CalibrationReport>('POST', '/api/calibrate', { frames, radius }),
   setCorrection: (enabled: boolean) => call<CorrectionStatus>('POST', '/api/correction', { enabled }),
   clearCorrection: () => call<CorrectionStatus>('DELETE', '/api/correction'),
-  startSession: (name: string, notes: string, every: number) =>
-    call<SessionMeta>('POST', '/api/session/start', { name, notes, every }),
+  startSession: (name: string, notes: string, every: number, orientation: Orient) =>
+    call<SessionMeta>('POST', '/api/session/start', { name, notes, every, orientation }),
+  /** The view was turned or mirrored during the measurement. */
+  setOrientation: (o: Orient) => call<unknown>('POST', '/api/session/orientation', o),
   stopSession: () => call<SessionMeta>('POST', '/api/session/stop'),
   marker: (label: string, kind: string, note = '', sensors?: Record<string, unknown>) =>
     call<Marker>('POST', '/api/session/marker', { label, kind, note, sensors }),

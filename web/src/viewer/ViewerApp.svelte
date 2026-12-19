@@ -45,7 +45,7 @@
         <span class="pill usage" title="Speicher dieses Browsers für Isotherm">{fmtBytes(storage.usage)} von {fmtBytes(storage.quota)}</span>
         {#if !storage.persisted}
           <button class="pill-btn" onclick={persist} title="Den Browser bitten, die Messungen nicht von selbst zu löschen, wenn der Platz knapp wird">
-            Dauerhaft<span class="hide-phone"> speichern</span>
+            Dauerhaft<span class="hide-phone">&nbsp;speichern</span>
           </button>
         {/if}
       {/if}

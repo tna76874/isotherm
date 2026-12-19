@@ -102,3 +102,18 @@ export function invert(a: Affine): Affine {
   const M = [s / d, -q / d, -r / d, p / d]
   return { M, m: [-(M[0] * a.m[0] + M[2] * a.m[1]), -(M[1] * a.m[0] + M[3] * a.m[1])] }
 }
+
+/**
+ * Orientation in which thermal and camera image were shown, from the transform
+ * sensor uv → camera uv: the camera image is upright in the live view, so the
+ * transform holds exactly that turn, plus the small alignment.
+ */
+export function orientOf(t: Affine): Orient {
+  const flip = t.M[0] * t.M[3] - t.M[1] * t.M[2] < 0
+  let best: Orient = { flip, turn: 0 }, most = -Infinity
+  for (let turn = 0; turn < 4; turn++) {
+    const { M } = compose(t, invert(uvAffine({ flip, turn })))
+    if (M[0] + M[3] > most) (most = M[0] + M[3]), (best = { flip, turn })
+  }
+  return best
+}

@@ -401,27 +401,37 @@ Formatdetails: `crates/isotherm-core/src/record.rs` (Aufnahme),
 ## Kamerabild zur Messung
 
 Läuft die Handykamera bzw. Webcam während einer Messung (und ist **„Kamerabild
-mitspeichern“** an), wird zu jedem gespeicherten Wärmebild das Kamerabild in
-voller Auflösung der Kamera mitgespeichert. Die Zuordnung läuft über die
-Bildnummer und ist eindeutig: Jedes Kamerabild gehört zu genau einem
-Wärmebild. Zu jedem Kamerabild wird auch gespeichert, wie es unter dem
-Wärmebild lag (Lage, Maßstab, Drehung), so wie es live justiert war.
+mitspeichern“** an), bekommt **jedes gespeicherte Wärmebild ein Kamerabild**,
+zugeordnet über die Bildnummer:
 
-Der Zähler *Kamerabilder* bei der laufenden Messung zeigt, wie viele es sind.
-*Übersprungen* heißt: Das Gerät war mit dem vorigen Bild noch nicht fertig. Dann
-hilft es, weniger Bilder pro Sekunde zu speichern. Wärmebilder ohne Kamerabild
-bekommen in der Auswertung kein falsches Nachbarbild, dort steht dann
-„kein Kamerabild zu diesem Bild“.
+- so oft das Gerät es schafft in voller Auflösung der Kamera,
+- für alle Bilder dazwischen verkleinert (640 Pixel, wenn es eng wird 320),
+- hat ein Wärmebild gar keine eigene Aufnahme, verweist es auf die zeitlich
+  nächste (höchstens 2 s entfernt). Das steht dann dabei.
+
+Ohne Kamerabild bleiben nur Zeiten, in denen die Kamera aus war (z. B. bei
+ausgeschaltetem Bildschirm). Zu jedem Bild wird gespeichert, wie es unter dem
+Wärmebild lag (Lage, Maßstab, Drehung). Der Zähler *Kamerabilder* zeigt während
+der Messung, wie viele es sind und wie viele davon in voller Auflösung.
 
 In der Auswertung blendet der Regler unter dem Bild von **Wärme** (nur
-Wärmebild) zu **Kamera** (nur das Kamerabild: was dort zu sehen war) über.
-**Kanten** legt stattdessen die Umrisse aus dem Kamerabild auf das Wärmebild.
+Wärmebild) zu **Kamera** (nur das Kamerabild: was dort zu sehen war) über;
+daneben steht die Auflösung des Bildes. **Kanten** legt stattdessen die Umrisse
+aus dem Kamerabild auf das Wärmebild.
+
+**Ausrichtung:** Die Messung speichert, wie herum das Bild live zu sehen war, und
+jede Änderung (Handy gedreht, ↻ gedrückt). Auswertung und Web-Viewer zeigen es
+dadurch auf jedem Gerät genauso. Bei älteren Messungen wird die Ausrichtung aus
+der Lage des Kamerabilds bestimmt. Mit **↻ 90°** lässt sich das Bild in der
+Auswertung von Hand drehen; das wird mit der Auswertung gespeichert.
 
 Gespeichert wird in `camera.mjpg` (JPEG-Bilder hintereinander) und
-`camera.jsonl` (je Zeile ein Bild: `seq` = Bildnummer des Wärmebilds,
-Byte-Bereich `off`/`len`, Größe und die Abbildung `a`/`b` mit
-cam_uv = A·sensor_uv + b in Bildkoordinaten 0…1, A spaltenweise). Beides ist
-im Rohdaten-Export und beim Import dabei.
+`camera.jsonl` (je Zeile ein Wärmebild: `seq` = Bildnummer, Byte-Bereich
+`off`/`len`, Größe und die Abbildung `a`/`b` mit cam_uv = A·sensor_uv + b in
+Bildkoordinaten 0…1, A spaltenweise; `dt_ms`, wenn es die Aufnahme eines
+Nachbarbilds ist). Die Ausrichtung steht in `session.json` unter `orientation`
+(ab Bildnummer `from_seq`: erst spiegeln, wenn `flip`, dann `turn` mal 90° im
+Uhrzeigersinn). Beides ist im Rohdaten-Export und beim Import dabei.
 
 ## Diktiergerät (Ton zur Messung)
 

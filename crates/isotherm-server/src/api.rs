@@ -35,6 +35,7 @@ pub fn routes() -> Router<Shared> {
             post(add_voice).layer(axum::extract::DefaultBodyLimit::max(1 << 30)),
         )
         .route("/api/sessions/{id}/files/{name}", get(get_media))
+        .route("/api/session/orientation", post(set_orientation))
         .route(
             "/api/session/camera",
             post(add_camera).layer(axum::extract::DefaultBodyLimit::max(32 << 20)),
@@ -119,7 +120,7 @@ async fn status(State(s): State<Shared>) -> Json<serde_json::Value> {
         json!({
             "id": m.id, "name": m.name, "started_ms": m.started_ms,
             "frames": m.frames, "bytes": m.bytes, "dropped": m.dropped,
-            "markers": m.markers, "record_every": m.record_every, "error": err,
+            "markers": m.markers, "record_every": m.record_every, "first_seq": r.first_seq(), "error": err,
         })
     });
     drop(p);
@@ -196,6 +197,8 @@ struct StartReq {
     notes: String,
     /// Record every n-th frame (1 = all 25 fps).
     every: Option<u32>,
+    /// How the image is shown now: `{turn, flip}`.
+    orientation: Option<session::Orientation>,
 }
 
 async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Response {
@@ -219,7 +222,13 @@ async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Re
         now_ms(),
         ff.as_deref().map(|b| (b, from)),
     ) {
-        Ok(rec) => {
+        Ok(mut rec) => {
+            if let Some(o) = req.orientation.filter(|o| o.turn < 4) {
+                let o = session::Orientation { from_seq: from, ..o };
+                if let Err(e) = rec.set_orientation(o) {
+                    return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+                }
+            }
             let meta = rec.meta.clone();
             p.recorder = Some(rec);
             Json(meta).into_response()
@@ -344,6 +353,23 @@ async fn add_voice(
     }
 }
 
+/// The view was turned or mirrored during the recording; applies from the
+/// next frame on.
+async fn set_orientation(State(s): State<Shared>, Json(o): Json<session::Orientation>) -> Response {
+    if o.turn > 3 {
+        return err(StatusCode::BAD_REQUEST, "turn: 0 to 3");
+    }
+    let mut p = s.pipeline.lock().unwrap();
+    let from_seq = p.last_seq.wrapping_add(1);
+    let Some(rec) = p.recorder.as_mut() else {
+        return err(StatusCode::CONFLICT, "not recording");
+    };
+    match rec.set_orientation(session::Orientation { from_seq, ..o }) {
+        Ok(()) => Json(json!({ "from_seq": from_seq })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 #[derive(Deserialize)]
 struct CameraReq {
     /// Thermal frame shown when the picture was taken.
@@ -380,6 +406,7 @@ async fn add_camera(
         b: [t[4], t[5]],
         mode: if q.mode == "edges" { "edges".into() } else { "blend".into() },
         strength: q.strength.clamp(0.0, 1.0),
+        dt_ms: 0,
     };
     let mut p = s.pipeline.lock().unwrap();
     let Some(rec) = p.recorder.as_mut() else {

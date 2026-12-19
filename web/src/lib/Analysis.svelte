@@ -2,7 +2,7 @@
   import CopyError from './CopyError.svelte'
   import { camera } from './camera.svelte'
   import { loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
-  import { orient } from './orient'
+  import { orientOf, quarter, type Orient } from './orient'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
@@ -117,6 +117,7 @@
       from = typeof a.from === 'number' ? a.from : 0
       to = typeof a.to === 'number' ? a.to : null
       corrected = a.corrected !== false
+      turnBy = typeof a.turnBy === 'number' ? quarter(a.turnBy) : 0
       timeline = await api.timeline(id)
       camIndex = await loadCameraIndex(id).catch(() => null)
       cur = Math.min(from, Math.max(0, timeline.frames - 1))
@@ -141,7 +142,7 @@
   // Save regions and range with the session (debounced).
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   $effect(() => {
-    const data = { regions: $state.snapshot(regions), from, to, corrected }
+    const data = { regions: $state.snapshot(regions), from, to, corrected, turnBy }
     const id = meta?.id
     if (!id || id !== loadedFor) return
     clearTimeout(saveTimer)
@@ -290,6 +291,8 @@
   // --- camera pictures (one per thermal frame, see camrec.svelte.ts) --------------
   let camIndex = $state<Map<number, CameraPic> | null>(null)
   let camShow = $state(true)
+  /** Pixels of the full-size pictures. */
+  const camFull = $derived([...(camIndex?.values() ?? [])].reduce((m, p) => Math.max(m, p.width * p.height), 0))
   /** Fade from thermal (0) to camera (1); edges: camera outlines on the thermal image. */
   let camStrength = $state(0.5)
   let camEdges = $state(false)
@@ -334,12 +337,31 @@
   const view = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
   let palette = $state<string>(view.palette ?? 'iron')
   let smooth = $state<boolean>(view.smooth ?? true)
-  let flip = $state<boolean>(view.flip ?? false)
-  // Same mounting turn as in the live view (recordings keep the sensor orientation).
-  const turn = camera.mount
+  // Which way round the image was shown while measuring: stored with the
+  // recording (it may change when the phone is turned). Older recordings: from
+  // how the camera picture lies, else the setting of this device.
+  const recorded = $derived.by((): (Orient & { from_seq: number })[] => {
+    if (meta?.orientation?.length) return meta.orientation
+    const out: (Orient & { from_seq: number })[] = []
+    for (const p of camIndex?.values() ?? []) {
+      const o = orientOf({ M: p.a, m: p.b }), l = out[out.length - 1]
+      if (!l || l.turn !== o.turn || l.flip !== o.flip) out.push({ from_seq: p.seq, ...o })
+    }
+    return out.length ? out : [{ from_seq: 0, flip: view.flip ?? false, turn: camera.mount }]
+  })
+  /** Quarter turns added by hand, saved with the analysis. */
+  let turnBy = $state(0)
+  const upright = $derived.by((): Orient => {
+    const seq = frame?.seq ?? 0
+    let o = recorded[0]
+    for (const r of recorded) if (r.from_seq <= seq) o = r
+    return { flip: o.flip, turn: quarter(o.turn + turnBy) }
+  })
+  const flip = $derived(upright.flip)
+  const turn = $derived(upright.turn)
   const camOverlay = $derived(
     camPic
-      ? { ...overlayFor(camPic.img, camPic.p, orient(flip, false, turn), camStrength), mode: camEdges ? ('edges' as const) : ('blend' as const) }
+      ? { ...overlayFor(camPic.img, camPic.p, upright, camStrength), mode: camEdges ? ('edges' as const) : ('blend' as const) }
       : null,
   )
   let showSpots = $state<boolean>(view.showSpots ?? true)
@@ -638,6 +660,7 @@
               <button class:active={tool === 'spot'} onclick={() => (tool = tool === 'spot' ? null : 'spot')} title="Messpunkt setzen">⊙ Punkt</button>
               <button class:active={tool === 'rect'} onclick={() => (tool = tool === 'rect' ? null : 'rect')} title="Messfeld aufziehen">▭ Feld</button>
             </div>
+            <button onclick={() => (turnBy = quarter(turnBy + 1))} title="Bild um 90° drehen (wird mit der Auswertung gespeichert)">↻ 90°</button>
             {#if tool}<span class="hint">{tool === 'spot' ? 'Ins Bild klicken' : 'Rechteck aufziehen'} · Esc</span>{/if}
             <span class="grow"></span>
             <select bind:value={palette} title="Farbpalette">
@@ -683,7 +706,13 @@
                 <label class="check" title="Statt Überblenden: Umrisse aus dem Kamerabild auf dem Wärmebild"
                   ><input type="checkbox" bind:checked={camEdges} /> Kanten</label
                 >
-                {#if frame && !camIndex.has(frame.seq)}<span class="hint">kein Kamerabild zu diesem Bild</span>{/if}
+                {#if frame}
+                  {@const p = camIndex.get(frame.seq)}
+                  <span class="hint cam-info">
+                    {#if !p}kein Kamerabild zu diesem Bild{:else}{p.width}×{p.height}{p.width * p.height < camFull ? ' (verkleinert)' : ''}{#if p.dt_ms}
+                        · {Math.abs(p.dt_ms)} ms {p.dt_ms > 0 ? 'später' : 'früher'} aufgenommen{/if}{/if}
+                  </span>
+                {/if}
               {/if}
             </div>
           {/if}

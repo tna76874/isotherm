@@ -1,7 +1,7 @@
 // End-to-end check of the camera overlay on a simulated phone (portrait):
 // the real server replays thermal footage, headless Chromium gets matching
 // camera footage as its fake camera. Checks that the camera switches on by
-// itself, that the 90° mounting is detected and that the overlay lines up.
+// itself, that the 90° mounting is right and that the overlay lines up.
 //
 //   node test/e2e/overlay.e2e.ts <isotherm binary> <chrome binary> <out dir>
 //   (make e2e)
@@ -20,8 +20,9 @@ const out = resolve(outArg)
 rmSync(out, { recursive: true, force: true })
 mkdirSync(out, { recursive: true })
 
-// The thermal camera hangs turned: its image must turn by 270° (= 90° to the left).
-const truth: Truth = JSON.parse(process.env.TRUTH ?? 'null') ?? { turn: 3, k: 1.75, cx: 252, cy: 304 }
+// The thermal camera hangs below the phone: its image must turn by 90°, which
+// is what the app starts with (MOUNT_VERSION in camera.svelte.ts).
+const truth: Truth = JSON.parse(process.env.TRUTH ?? 'null') ?? { turn: 1, k: 1.75, cx: 252, cy: 304 }
 writeFileSync(join(out, 'thermal.yuyv'), thermalDump(truth))
 writeFileSync(join(out, 'camera.y4m'), cameraY4m())
 
