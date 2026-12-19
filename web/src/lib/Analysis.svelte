@@ -1,5 +1,6 @@
 <script lang="ts">
   import CopyError from './CopyError.svelte'
+  import { camera } from './camera.svelte'
   import { onMount, untrack } from 'svelte'
   import Viewer, { type RegionView } from './Viewer.svelte'
   import TimeChart, { type ChartSeries, type ChartMarker } from './TimeChart.svelte'
@@ -213,7 +214,8 @@
   let palette = $state<string>(view.palette ?? 'iron')
   let smooth = $state<boolean>(view.smooth ?? true)
   let flip = $state<boolean>(view.flip ?? false)
-  let rotate = $state<boolean>(view.rotate ?? false)
+  // Same mounting turn as in the live view (recordings keep the sensor orientation).
+  const turn = camera.mount
   let showSpots = $state<boolean>(view.showSpots ?? true)
   /** frame: per frame (1st/99th percentile); session: fixed over the whole recording. */
   let rangeMode = $state<'frame' | 'session'>('frame')
@@ -391,7 +393,8 @@
     if (!renderer || !frame || !stats || !meta) return
     snapshotPng(renderer, frame, stats, {
       flip,
-      rotate,
+      rotate: false,
+      turn,
       regions: regionViews,
       name: `isotherm-${meta.id}-bild-${cur}.png`,
     })
@@ -517,7 +520,8 @@
               {palette}
               {smooth}
               {flip}
-              {rotate}
+              rotate={false}
+              {turn}
               {showSpots}
               bind:renderer
               regions={regionViews}

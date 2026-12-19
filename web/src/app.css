@@ -103,7 +103,9 @@ ul.sessions li { border-top: 1px solid var(--line); }
 .kind.photo { background: rgb(70 167 88 / 0.18); color: #7ee08f; }
 
 @media (max-width: 820px) {
-  main { grid-template-columns: 1fr; grid-template-rows: minmax(300px, 60vh) auto; }
+  /* Narrow (phone upright): the page scrolls as a whole, image on top. */
+  .app { height: auto; min-height: 100%; }
+  main { flex: none; grid-template-columns: 1fr; grid-template-rows: auto auto; }
   aside { border-left: none; border-top: 1px solid var(--line); overflow: visible; }
 }
 

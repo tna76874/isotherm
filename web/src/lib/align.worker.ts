@@ -1,12 +1,15 @@
 // Runs the camera alignment off the main thread (a full search takes 1–2 s).
 
-import { cameraPyramid, refine, searchFull, thermalGrad, type Align, type Found } from './align.ts'
+import { cameraPyramid, refine, searchFull, searchQuarters, thermalGrad, type Align, type Found } from './align.ts'
 import type { Orient } from './orient.ts'
 
 export interface AlignJob {
   id: number
-  /** full: search everything; track: small search around [start]. */
-  kind: 'full' | 'track'
+  /**
+   * full: search everything (in [turns]); track: small search around [start];
+   * quarters: full search per quarter turn, to find the mounting.
+   */
+  kind: 'full' | 'track' | 'quarters'
   /** Camera image, grey, gw×gh: these pixels are the camera coordinates of Align. */
   gray: Float32Array
   gw: number
@@ -22,6 +25,8 @@ export interface AlignJob {
 export interface AlignResult {
   id: number
   found: Found
+  /** kind quarters: best match per quarter turn. */
+  quarters?: Found[]
   ms: number
 }
 
@@ -30,10 +35,16 @@ self.onmessage = (e: MessageEvent<AlignJob>) => {
   const t0 = performance.now()
   const t = thermalGrad(j.raw, j.w, j.h, j.o)
   const cam = cameraPyramid(j.gray, j.gw, j.gh, 1)
-  const found =
-    j.kind === 'full' || !j.start
-      ? searchFull(t, cam, j.gw, j.gh, j.turns)
-      : refine(t, cam, j.start, j.gw, j.gh, 0.4)
-  const res: AlignResult = { id: j.id, found, ms: performance.now() - t0 }
+  let quarters: Found[] | undefined
+  let found: Found
+  if (j.kind === 'quarters') {
+    quarters = searchQuarters(t, cam, j.gw, j.gh)
+    found = quarters.reduce((a, b) => (b.score > a.score ? b : a))
+  } else if (j.kind === 'full' || !j.start) {
+    found = searchFull(t, cam, j.gw, j.gh, j.turns)
+  } else {
+    found = refine(t, cam, j.start, j.gw, j.gh, 0.4)
+  }
+  const res: AlignResult = { id: j.id, found, quarters, ms: performance.now() - t0 }
   ;(self as unknown as Worker).postMessage(res)
 }

@@ -9,7 +9,7 @@ import { defaultAlign, uvMatrix, type Align } from './align'
 import type { AlignJob, AlignResult } from './align.worker'
 import type { CameraOverlay } from './renderer'
 import type { Frame } from './protocol'
-import { viewSize, type Orient } from './orient'
+import { orient, quarter, viewSize, type Orient } from './orient'
 
 /** Long side of the grey image the alignment works on (its camera coordinates). */
 const GRAY_LONG = 320
@@ -26,6 +26,8 @@ interface Stored {
 }
 
 const saved = JSON.parse(localStorage.getItem('isotherm.camera') ?? '{}')
+// Before the mounting turn existed, "180° drehen" was a view setting.
+const oldView = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
 
 export const camera = $state<{
   on: boolean
@@ -37,9 +39,20 @@ export const camera = $state<{
   track: boolean
   busy: boolean
   /** Last search: score and duration. */
-  last: { score: number; ms: number; kind: 'full' | 'track'; accepted: boolean } | null
+  last: { score: number; ms: number; kind: 'full' | 'track' | 'quarters'; accepted: boolean } | null
   /** Alignment per screen angle ("0", "90", …). */
   aligns: Record<string, Stored>
+  /** Camera wanted on (started by itself when the app opens); null: not decided yet. */
+  wanted: boolean | null
+  /**
+   * How the thermal camera hangs on the phone: clockwise quarter turns that
+   * make its image upright. Found by the first alignment, or set by hand.
+   */
+  mount: number
+  /** Mounting confirmed (found clearly or set by hand). */
+  mountSure: boolean
+  /** Short result of the last search, for the user. */
+  note: string
 }>({
   on: false,
   status: 'off',
@@ -50,12 +63,38 @@ export const camera = $state<{
   busy: false,
   last: null,
   aligns: saved.aligns ?? {},
+  wanted: saved.wanted ?? null,
+  mount: saved.mount ?? (oldView.rotate ? 2 : 0),
+  mountSure: saved.mountSure ?? false,
+  note: '',
 })
+
+/** Orientation of the thermal view: mirroring, mounting turn and the phone's screen turn. */
+export function thermalOrient(flip: boolean, screenTurn: number): Orient {
+  return orient(flip, false, camera.mount + screenTurn)
+}
+
+/** Turns the thermal image by a quarter (by hand); the alignment starts over. */
+export function turnMount(by = 1) {
+  camera.mount = quarter(camera.mount + by)
+  camera.mountSure = true
+  camera.aligns = {}
+  camera.note = ''
+  saveCameraSettings()
+}
 
 export function saveCameraSettings() {
   localStorage.setItem(
     'isotherm.camera',
-    JSON.stringify({ mode: camera.mode, strength: camera.strength, track: camera.track, aligns: camera.aligns }),
+    JSON.stringify({
+      mode: camera.mode,
+      strength: camera.strength,
+      track: camera.track,
+      aligns: camera.aligns,
+      wanted: camera.wanted,
+      mount: camera.mount,
+      mountSure: camera.mountSure,
+    }),
   )
 }
 
@@ -85,12 +124,21 @@ export async function startCamera() {
     video.srcObject = stream
     await video.play()
     camera.status = 'on'
+    camera.wanted = true
+    saveCameraSettings()
   } catch (e) {
     stopCamera()
     camera.status = 'error'
     camera.error =
       (e as Error).name === 'NotAllowedError' ? 'Kamera nicht freigegeben' : `Kamera: ${(e as Error).message}`
   }
+}
+
+/** Switched off by the user: stays off next time. */
+export function switchOffCamera() {
+  camera.wanted = false
+  saveCameraSettings()
+  stopCamera()
 }
 
 export function stopCamera() {
@@ -185,21 +233,33 @@ function run(job: Omit<AlignJob, 'id'>): Promise<AlignResult> {
   })
 }
 
+let lastFailed = 0
+
+/** Whether a search from scratch is due (none yet for this orientation, and not just failed). */
+export function needsAlign(screenAngle: number) {
+  return !camera.aligns[String(screenAngle)] && Date.now() - lastFailed > 8000
+}
+
 /**
  * Aligns the camera with the thermal image.
- * full: from scratch (button); track: small correction around the current one.
- * [upright]: both images are shown upright (thermal view follows the phone),
- * so only the unturned case is searched.
+ * full: from scratch; track: small correction around the current one.
+ * Until the mounting is known, the full search tries all four quarter turns
+ * and, if one is clearly best, turns the thermal image upright accordingly.
+ * [upright]: both images are shown upright (the thermal view follows the
+ * phone), so with a known mounting only the unturned case is searched.
  */
-export async function align(frame: Frame, o: Orient, screenAngle: number, kind: 'full' | 'track', upright: boolean) {
+export async function align(frame: Frame, flip: boolean, screenTurn: number, screenAngle: number, kind: 'full' | 'track', upright: boolean) {
   if (camera.busy) return
   const img = grabGray()
   if (!img) return
+  const o = thermalOrient(flip, screenTurn)
   const key = String(screenAngle)
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(key, vw, vh)
   // Never tracked from a guess: the first time it is a full search.
-  const k = kind === 'track' && (!camera.aligns[key] || (st?.score ?? 0) < MIN_SCORE) ? 'full' : kind
+  let k: 'full' | 'track' | 'quarters' =
+    kind === 'track' && (!camera.aligns[key] || (st?.score ?? 0) < MIN_SCORE) ? 'full' : kind
+  if (k === 'full' && !camera.mountSure) k = 'quarters'
   camera.busy = true
   try {
     const res = await run({
@@ -210,25 +270,47 @@ export async function align(frame: Frame, o: Orient, screenAngle: number, kind: 
       h: frame.height,
       o,
       start: st?.align,
-      turns: upright ? [0] : undefined,
+      turns: upright && camera.mountSure ? [0] : undefined,
     })
     const prev = camera.aligns[key]
+    let found = res.found
     let accepted = false
-    if (k === 'full') {
-      accepted = res.found.score >= MIN_SCORE
+    if (k === 'quarters' && res.quarters) {
+      accepted = found.score >= MIN_SCORE
+      const ranked = res.quarters.map((f, q) => ({ q, score: f.score })).sort((a, b) => b.score - a.score)
+      const [best, second] = ranked
+      const clear = best.score >= MIN_SCORE + 0.05 && best.score - second.score >= 0.04
+      if (accepted && clear) {
+        // Turn the thermal view by the found quarter; the camera image is then unturned.
+        const q = best.q
+        camera.mount = quarter(camera.mount + q)
+        camera.mountSure = true
+        found = { ...found, align: { ...found.align, rot: found.align.rot - (q * Math.PI) / 2 } }
+        // Alignments for other screen orientations referred to the old view.
+        camera.aligns = {}
+        camera.note = q ? `Wärmebild um ${q * 90}° gedreht (automatisch erkannt).` : 'Ausrichtung gefunden.'
+      } else if (accepted) {
+        camera.note = 'Drehung nicht eindeutig – ggf. mit „Wärmebild drehen“ korrigieren.'
+      }
+    } else if (k === 'full') {
+      accepted = found.score >= MIN_SCORE
+      if (accepted) camera.note = 'Ausrichtung gefunden.'
     } else if (prev) {
       // Small moves only, and not when the scene got worse to match (e.g. a blank wall).
-      accepted = res.found.score >= Math.max(MIN_SCORE, prev.score * 0.7)
+      accepted = found.score >= Math.max(MIN_SCORE, prev.score * 0.7)
     }
     if (accepted) {
-      const a = res.found.align
+      const a = found.align
       const p = k === 'track' && prev ? prev.align : null
       // Tracking: halfway, so single bad frames do not make it jump.
       const next = p ? { k: (p.k + a.k) / 2, rot: (p.rot + a.rot) / 2, cx: (p.cx + a.cx) / 2, cy: (p.cy + a.cy) / 2 } : a
-      camera.aligns = { ...camera.aligns, [key]: { align: next, gw: img.gw, gh: img.gh, score: res.found.score } }
-      saveCameraSettings()
+      camera.aligns = { ...camera.aligns, [key]: { align: next, gw: img.gw, gh: img.gh, score: found.score } }
+    } else if (k !== 'track') {
+      lastFailed = Date.now()
+      camera.note = 'Keine sichere Übereinstimmung: Motiv mit klaren Umrissen anvisieren (Fenster, Türrahmen, Personen).'
     }
-    camera.last = { score: res.found.score, ms: res.ms, kind: k, accepted }
+    saveCameraSettings()
+    camera.last = { score: found.score, ms: res.ms, kind: k, accepted }
   } finally {
     camera.busy = false
   }

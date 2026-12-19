@@ -217,6 +217,13 @@ _package:
 ANDROID_ABIS ?= arm64-v8a armeabi-v7a x86_64
 
 .PHONY: android
+CHROME ?= $(firstword $(wildcard $(HOME)/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell) $(shell command -v chromium chromium-browser google-chrome 2>/dev/null))
+
+.PHONY: e2e
+e2e: build ## Kamera-Überlagerung Ende-zu-Ende prüfen (Handy hochkant, simulierte Kameras; braucht Chromium)
+	@test -n "$(CHROME)" || { echo "Chromium nicht gefunden: CHROME=/pfad/zu/chrome angeben"; exit 1; }
+	node web/test/e2e/overlay.e2e.ts target/release/isotherm "$(CHROME)" target/e2e
+
 .PHONY: flatpak
 flatpak: $(WEB_STAMP) $(GAME_STAMP) ## Flatpak bauen und für diesen Benutzer installieren (braucht flatpak-builder)
 	$(call need,flatpak-builder,Installieren: sudo apt install flatpak-builder)

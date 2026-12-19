@@ -12,13 +12,17 @@
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
   import { saveBlob, inAndroidApp } from './save'
-  import { orient, screenTurn } from './orient'
+  import { screenTurn } from './orient'
   import { sensors, startSensors, setGps, sensorRecord, sensorCaption } from './sensors.svelte'
   import {
     camera,
     cameraSupported,
     startCamera,
     stopCamera,
+    switchOffCamera,
+    thermalOrient,
+    turnMount,
+    needsAlign,
     overlay,
     align as alignCamera,
     nudge,
@@ -46,7 +50,6 @@
   let palette = $state<string>(saved.palette ?? 'iron')
   let smooth = $state<boolean>(saved.smooth ?? true)
   let flip = $state<boolean>(saved.flip ?? false)
-  let rotate = $state<boolean>(saved.rotate ?? false)
   let showSpots = $state<boolean>(saved.showSpots ?? true)
   /** Turn the thermal image with the phone so it stays upright (like the camera image). */
   let follow = $state<boolean>(saved.follow ?? inAndroidApp())
@@ -56,17 +59,24 @@
   $effect(() => {
     localStorage.setItem(
       'isotherm.view',
-      JSON.stringify({ palette, smooth, flip, rotate, follow, showSpots, autoRange, manualLo, manualHi }),
+      JSON.stringify({ palette, smooth, flip, follow, showSpots, autoRange, manualLo, manualHi }),
     )
   })
 
   // --- phone sensors and camera overlay --------------------------------------
   onMount(() => {
     startSensors()
+    // In the app the camera image is on unless switched off once.
+    if ((camera.wanted ?? inAndroidApp()) && cameraSupported() && camera.status !== 'on') startCamera()
     return () => stopCamera()
   })
-  const turn = $derived(follow ? screenTurn(sensors.screenAngle) : 0)
-  const view = $derived(orient(flip, rotate, turn))
+  /** Quarter turns from the phone's orientation (thermal image stays upright). */
+  const screenQ = $derived(follow ? screenTurn(sensors.screenAngle) : 0)
+  /** All turns of the thermal view: mounting plus phone orientation. */
+  const view = $derived(thermalOrient(flip, screenQ))
+  const turn = $derived(view.turn)
+  /** Height per width of the thermal view (portrait phones size the image by it). */
+  const viewAspect = $derived(view.turn % 2 ? 256 / 192 : 192 / 256)
   const camOverlay = $derived(camera.status === 'on' ? overlay(frame, view, sensors.screenAngle) : null)
   $effect(() => {
     // Persist overlay settings when they change.
@@ -75,18 +85,21 @@
   })
 
   function alignNow(kind: 'full' | 'track') {
-    if (frame) alignCamera(frame, view, sensors.screenAngle, kind, follow)
+    if (frame) alignCamera(frame, flip, screenQ, sensors.screenAngle, kind, follow)
   }
   function adjust(d: { x?: number; y?: number; k?: number; rot?: number }) {
     if (frame) nudge(frame, view, sensors.screenAngle, d)
   }
   const camStored = $derived(camera.aligns[String(sensors.screenAngle)] ?? null)
 
-  // Tracking: small re-alignment every few seconds (distance changes the offset).
+  // Aligns by itself as soon as camera and thermal image are there; then
+  // small corrections every few seconds (the distance changes the offset).
   onMount(() => {
     const t = setInterval(() => {
-      if (camera.status === 'on' && camera.track && !camera.busy && frame) alignNow('track')
-    }, 3000)
+      if (camera.status !== 'on' || camera.busy || !frame) return
+      if (needsAlign(sensors.screenAngle)) alignNow('full')
+      else if (camera.track && camera.aligns[String(sensors.screenAngle)]) alignNow('track')
+    }, 1500)
     return () => clearInterval(t)
   })
 
@@ -302,7 +315,7 @@
   // --- snapshot ----------------------------------------------------------------
   function snapshot() {
     if (!renderer || !frame || !stats) return
-    snapshotPng(renderer, frame, stats, { flip, rotate, turn, regions: regionViews, info: sensorCaption() || undefined })
+    snapshotPng(renderer, frame, stats, { flip, rotate: false, turn, regions: regionViews, info: sensorCaption() || undefined })
     if (recording) addMarker('photo', 'Foto', place.trim())
   }
 
@@ -343,10 +356,11 @@
       {#if fullscreen && recording}
         <span class="rec"><i></i> REC {fmtDuration(now - recording.started_ms)}</span>
       {/if}
+      <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻</button>
       <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
       <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕ Vollbild beenden' : '⤢ Vollbild'}</button>
     </div>
-    <div class="image" ondblclick={() => !tool && toggleFullscreen()} role="presentation">
+    <div class="image" style:--ar={viewAspect} ondblclick={() => !tool && toggleFullscreen()} role="presentation">
       <Viewer
         {frame}
         {stats}
@@ -355,7 +369,7 @@
         {palette}
         {smooth}
         {flip}
-        {rotate}
+        rotate={false}
         {turn}
         camera={camOverlay}
         {showSpots}
@@ -534,10 +548,15 @@
         <label class="check"><input type="checkbox" bind:checked={smooth} /> Interpolieren</label>
         <label class="check"><input type="checkbox" bind:checked={showSpots} /> Min/Max zeigen</label>
         <label class="check"><input type="checkbox" bind:checked={flip} /> Spiegeln</label>
-        <label class="check"><input type="checkbox" bind:checked={rotate} /> 180° drehen</label>
         <label class="check" title="Dreht das Wärmebild mit dem Handy, damit es aufrecht bleibt wie das Kamerabild"
           ><input type="checkbox" bind:checked={follow} /> Folgt Handylage</label
         >
+      </div>
+      <div class="row">
+        <button onclick={() => turnMount(1)} title="Wenn das Wärmebild gegenüber dem Kamerabild verdreht ist"
+          >↻ Wärmebild drehen</button
+        >
+        <span class="hint">Montage {camera.mount * 90}°{camera.mountSure ? '' : ' (wird beim Ausrichten erkannt)'}</span>
       </div>
     </details>
 
@@ -549,7 +568,7 @@
       {:else}
         <div class="row">
           {#if camera.on}
-            <button onclick={stopCamera}>Kamera aus</button>
+            <button onclick={switchOffCamera}>Kamera aus</button>
           {:else}
             <button class="primary" onclick={startCamera}>Kamerabild einblenden</button>
           {/if}
@@ -578,9 +597,10 @@
               Übereinstimmung {Math.round(camStored.score * 100)} % –
               {camStored.score >= GOOD_SCORE ? 'gut' : 'unsicher, ggf. unten nachjustieren'}.
             {:else}
-              Noch nicht ausgerichtet: Motiv mit klaren Kanten (Fenster, Türrahmen, Personen) anvisieren und
-              „Automatisch ausrichten“.
+              {camera.busy ? 'Suche die Ausrichtung …' : 'Noch nicht ausgerichtet:'} Motiv mit klaren Kanten (Fenster,
+              Türrahmen, Personen) anvisieren – die Ausrichtung läuft automatisch.
             {/if}
+            {#if camera.note}<br />{camera.note}{/if}
             {#if camera.last && !camera.last.accepted}Letzte Suche verworfen ({Math.round(camera.last.score * 100)} %).{/if}
           </p>
           <div class="nudge">
@@ -693,6 +713,34 @@
     flex: 1;
     min-height: 0;
     position: relative;
+  }
+  @media (max-width: 820px) {
+    /* Narrow screens (phone upright): the image as wide as possible, colour
+       scale beside it (≈ 80 px), at most 70 % of the screen height. */
+    .image {
+      flex: none;
+      height: min(70svh, calc((100vw - 24px - 80px) * var(--ar, 0.75)));
+      min-height: 200px;
+    }
+    .view:not(.fs) {
+      padding: 8px 12px;
+      gap: 6px;
+    }
+    .view:not(.fs) .readouts {
+      flex-wrap: nowrap;
+      gap: 4px;
+    }
+    .view:not(.fs) .readouts :global(div) {
+      min-width: 0;
+      flex: 1;
+      padding: 3px 2px;
+    }
+    .view:not(.fs) .readouts :global(span) {
+      font-size: 9px;
+    }
+    .view:not(.fs) .readouts :global(b) {
+      font-size: 13px;
+    }
   }
   .nocam {
     position: absolute;

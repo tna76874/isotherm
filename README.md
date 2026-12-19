@@ -137,17 +137,24 @@ dazu Orte, Markierungen (`M`) und Fotos (`P`).
   an derselben Bildstelle. Gesetzt wird im Anfangsbild der Auswertung.
 - Punkte, Felder und Bereich werden mit der Messung gespeichert (`analysis.json`).
 
-**Kamerabild** (am Handy, Abschnitt „Kamerabild“): legt das Bild der
-Handykamera über das Wärmebild, wahlweise **Überblenden** oder nur die
-**Kanten**, Stärke einstellbar. **Automatisch ausrichten** sucht Maßstab,
-Versatz und Drehung, bei denen die Kanten beider Bilder am besten
-übereinstimmen (am besten ein Motiv mit klaren Umrissen anvisieren: Fenster,
-Türrahmen, Personen). **Nachführen** korrigiert alle 3 s nach, denn der Versatz
-zwischen den beiden Kameras hängt vom Abstand zum Objekt ab. Mit den Pfeilen,
-＋/－ und ↺/↻ lässt sich von Hand nachjustieren. Die Ausrichtung wird je
-Handylage gespeichert. Mit **Folgt Handylage** (Anzeige) dreht sich das
-Wärmebild mit, wenn das Handy gedreht wird, und bleibt aufrecht wie das
-Kamerabild. Fotos enthalten die Überlagerung.
+**Kamerabild** (am Handy): In der Android-App startet die Handykamera von
+selbst und liegt unter dem Wärmebild, wahlweise **Überblenden** oder nur die
+**Kanten**, Stärke einstellbar („Kamera aus“ merkt sich die App). Die
+Ausrichtung läuft automatisch: Beim ersten Mal erkennt sie, wie die
+Wärmebildkamera am Handy steckt (um 90°/180°/270° gedreht), und dreht das
+Wärmebild passend; dann sucht sie Maßstab und Versatz, bei denen die Kanten
+beider Bilder am besten übereinstimmen (am besten ein Motiv mit klaren
+Umrissen anvisieren: Fenster, Türrahmen, Personen). **Nachführen** korrigiert
+laufend nach, denn der Versatz zwischen den beiden Kameras hängt vom Abstand
+zum Objekt ab. **↻ Wärmebild drehen** (über dem Bild und unter „Anzeige“)
+dreht das Wärmebild von Hand um 90°; mit den Pfeilen, ＋/－ und ↺/↻ lässt
+sich die Überlagerung fein nachjustieren. Mit **Folgt Handylage** dreht sich
+das Wärmebild mit, wenn das Handy gedreht wird. Hochkant steht das Bild groß
+oben, die Bedienung darunter. Fotos enthalten die Überlagerung.
+
+Prüfen ohne Handy: `make e2e` spielt eine Wärmebildaufnahme und ein
+passendes, 90° verdrehtes Kamerabild in Chromium im Handyformat ab und prüft,
+dass Kamera, Drehung und Ausrichtung ohne einen Klick stimmen.
 
 **Lage und GPS:** Blickrichtung (Kompass), Neigung und mit „GPS“ der Ort.
 Während einer Messung jede Sekunde in `sensors.jsonl`, außerdem an jeder

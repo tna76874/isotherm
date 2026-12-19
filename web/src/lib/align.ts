@@ -242,7 +242,7 @@ export interface Found {
   score: number
 }
 
-interface Pyramid {
+export interface Pyramid {
   coarse: Grad
   fine: Grad
   /** Gradient pixels per camera pixel. */
@@ -370,6 +370,15 @@ export function refine(t: Grad, cam: Pyramid, start: Align, camW: number, camH: 
     }
   }
   return { align: a, score: Math.max(0, best) }
+}
+
+/**
+ * Best match for each quarter turn (index = clockwise quarter turns of the
+ * camera image against the thermal view), to find out how the thermal camera
+ * is mounted and whether that is clear.
+ */
+export function searchQuarters(t: Grad, cam: Pyramid, camW: number, camH: number): Found[] {
+  return [0, 1, 2, 3].map((q) => searchFull(t, cam, camW, camH, [q]))
 }
 
 /** Camera edges at the blur levels the search uses. */
