@@ -23,6 +23,23 @@ fn download_dir() -> PathBuf {
     downloads.join("Isotherm")
 }
 
+/// Forwards uncaught errors, rejected promises and console.error/warn to the
+/// IPC handler (and so to the log).
+const PAGE_LOG: &str = r#"(() => {
+  const send = (kind, args) => {
+    try {
+      const text = args.map((a) => (a instanceof Error ? a.stack || a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' ')
+      window.ipc.postMessage(kind + ': ' + text)
+    } catch (_) {}
+  }
+  window.addEventListener('error', (e) => send('error', [e.error || e.message + ' (' + e.filename + ':' + e.lineno + ')']))
+  window.addEventListener('unhandledrejection', (e) => send('unhandledrejection', [e.reason]))
+  for (const k of ['error', 'warn']) {
+    const orig = console[k].bind(console)
+    console[k] = (...a) => { send('console.' + k, a); orig(...a) }
+  }
+})()"#;
+
 pub fn run(url: &str, ui: Ui, data: &Path) -> anyhow::Result<()> {
     let mut event_loop = EventLoop::new();
     let title = match ui {
@@ -45,6 +62,10 @@ pub fn run(url: &str, ui: Ui, data: &Path) -> anyhow::Result<()> {
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(url)
         .with_autoplay(true)
+        // Errors and warnings of the page go to the terminal: the window has
+        // no developer tools, and a blank window says nothing by itself.
+        .with_initialization_script(PAGE_LOG)
+        .with_ipc_handler(|req| tracing::warn!("Seite: {}", req.body()))
         .with_download_started_handler(|url, path| {
             let dir = download_dir();
             let _ = std::fs::create_dir_all(&dir);
