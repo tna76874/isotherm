@@ -69,6 +69,13 @@ button.rec-btn { background: var(--red); border-color: var(--red); color: #fff; 
 button.rec-btn:hover:not(:disabled) { background: #f0595e; }
 button.danger { border-color: rgb(229 72 77 / 0.5); color: #ff8f93; flex: 1; }
 button.ghost { background: none; }
+/* Links that look like buttons (navigation, e.g. to the saved measurements). */
+a.button {
+  display: inline-flex; align-items: center; justify-content: center; padding: 6px 14px;
+  border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text);
+  text-decoration: none; font-weight: 500;
+}
+a.button.primary { background: var(--accent); border-color: var(--accent); color: #1a0f00; font-weight: 600; }
 button.link { background: none; border: none; padding: 6px 0; text-align: left; width: 100%; display: flex; flex-direction: column; }
 button.link:hover { background: none; }
 button.link span { font-size: 12px; color: var(--muted); white-space: normal; }
@@ -131,6 +138,11 @@ button.link-btn { background: none; border: none; color: var(--accent); padding:
 button.link-btn:hover { background: none; text-decoration: underline; }
 
 @media (max-width: 820px) {
-  header { flex-wrap: wrap; }
-  .tabs { margin-left: 8px; }
+  /* Phone: one compact row that stays on top while the page scrolls. */
+  header { position: sticky; top: 0; z-index: 20; flex-wrap: nowrap; gap: 8px; padding: 6px 10px; }
+  .brand strong { display: none; }
+  .tabs { margin-left: 0; flex: 1; }
+  .tabs a { flex: 1; text-align: center; padding: 9px 6px; font-size: 15px; }
+  .state .pill.ok { display: none; }
+  .state .pill { white-space: nowrap; }
 }

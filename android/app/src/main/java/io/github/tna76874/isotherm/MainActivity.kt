@@ -33,6 +33,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -65,7 +66,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        root = FrameLayout(this)
+        root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#171a1f")) }
         web = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0f1114"))
             settings.javaScriptEnabled = true
@@ -123,6 +124,7 @@ class MainActivity : Activity() {
         }
         root.addView(web, ViewGroup.LayoutParams(-1, -1))
         setContentView(root)
+        fitSystemBars()
 
         val filter = IntentFilter().apply {
             addAction(ServerService.ACTION_USB_PERMISSION)
@@ -187,8 +189,35 @@ class MainActivity : Activity() {
         web.loadUrl("http://127.0.0.1:${ServerService.port.takeIf { it > 0 } ?: ServerService.PORT}/")
     }
 
+    /**
+     * Android 15 always draws apps under the status and navigation bar (edge to
+     * edge); older versions do so with the same setting. The page is moved in by
+     * the bars, a display cutout and the keyboard, so no button lies under them.
+     * In full screen the bars are hidden and the image fills everything.
+     */
+    private fun fitSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        WindowInsetsControllerCompat(window, root).apply {
+            // Light icons on the dark app.
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val types = WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or
+                WindowInsetsCompat.Type.ime()
+            val i = insets.getInsets(types)
+            if (fullscreenView == null) v.setPadding(i.left, i.top, i.right, i.bottom) else v.setPadding(0, 0, 0, 0)
+            WindowInsetsCompat.CONSUMED
+        }
+    }
+
     private fun setFullscreen(on: Boolean) {
-        WindowCompat.setDecorFitsSystemWindows(window, !on)
         val c = WindowInsetsControllerCompat(window, root)
         if (on) {
             c.hide(WindowInsetsCompat.Type.systemBars())
@@ -196,6 +225,7 @@ class MainActivity : Activity() {
         } else {
             c.show(WindowInsetsCompat.Type.systemBars())
         }
+        ViewCompat.requestApplyInsets(root)
     }
 
     override fun onNewIntent(intent: Intent) {

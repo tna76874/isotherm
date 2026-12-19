@@ -40,7 +40,7 @@
     </div>
     <nav class="tabs">
       <a href="#/" class:active={route.tab === 'live'}>Live</a>
-      <a href="#/auswertung" class:active={route.tab === 'analysis'}>Auswertung</a>
+      <a href="#/auswertung" class:active={route.tab === 'analysis'}>Messungen</a>
     </nav>
     <div class="state">
       {#if recording}

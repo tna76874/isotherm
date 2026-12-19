@@ -532,9 +532,9 @@
             />
           </div>
           <div class="transport">
-            <button onclick={() => (cur = Math.max(0, cur - 1))} title="Bild zurück (←, Umschalt: 1 s)">◀︎</button>
+            <button onclick={() => (cur = Math.max(0, cur - 1))} title="Bild zurück (←, Umschalt: 1 s)">⏮︎</button>
             <button class="play" onclick={() => (playing = !playing)} title="Abspielen (Leertaste)">{playing ? '❚❚' : '▶'}</button>
-            <button onclick={() => (cur = Math.min(last, cur + 1))} title="Bild vor (→)">▶︎</button>
+            <button onclick={() => (cur = Math.min(last, cur + 1))} title="Bild vor (→)">⏭︎</button>
             <select bind:value={speed} title="Geschwindigkeit">
               {#each [0.25, 0.5, 1, 2, 5, 10, 30] as s (s)}<option value={s}>{s}×</option>{/each}
             </select>
@@ -947,8 +947,19 @@
     .head .back {
       display: inline-block;
     }
+    /* Back and actions in one row, the (editable) name below in full width. */
     .head {
       flex-wrap: wrap;
+    }
+    .head .actions {
+      margin-left: auto;
+    }
+    .head .actions button {
+      flex: none;
+    }
+    .title {
+      order: 3;
+      flex: 1 1 100%;
     }
     table.regions th:nth-child(n + 9),
     table.regions td:nth-child(n + 9):not(:last-child) {

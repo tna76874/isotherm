@@ -45,6 +45,9 @@
 
   onMount(() => useLive())
 
+  /** Wide screen: side panel with all sections open; phones open only the important ones. */
+  const wide = window.matchMedia('(min-width: 821px)').matches
+
   // --- view settings (kept in localStorage) ----------------------------------
   const saved = JSON.parse(localStorage.getItem('isotherm.view') ?? '{}')
   let palette = $state<string>(saved.palette ?? 'iron')
@@ -356,9 +359,9 @@
       {#if fullscreen && recording}
         <span class="rec"><i></i> REC {fmtDuration(now - recording.started_ms)}</span>
       {/if}
-      <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻</button>
+      <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
       <button onclick={snapshot} title="Foto speichern (Taste P)">Foto</button>
-      <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕ Vollbild beenden' : '⤢ Vollbild'}</button>
+      <button onclick={toggleFullscreen} title="Vollbild (Taste F, Doppelklick ins Bild)">{fullscreen ? '✕' : '⤢'}<span class="lbl"> {fullscreen ? 'Vollbild beenden' : 'Vollbild'}</span></button>
     </div>
     <div class="image" style:--ar={viewAspect} ondblclick={() => !tool && toggleFullscreen()} role="presentation">
       <Viewer
@@ -382,15 +385,22 @@
       />
       {#if status && !status.camera.connected}
         <div class="nocam">
-          <b>Keine Kamera</b>
-          {#if status.camera.error}<CopyError text={status.camera.error} context="USB-Kamera" code />{/if}
+          <b>Wärmebildkamera nicht verbunden</b>
+          <p>Kamera per USB-C anstecken – das Bild erscheint dann von selbst.</p>
+          <a class="button primary" href="#/auswertung">Gespeicherte Messungen ansehen</a>
           {#if window.IsothermAndroid?.openPermissions}
-            <button class="primary" onclick={() => window.IsothermAndroid?.openPermissions?.()}>Freigaben</button>
+            <button onclick={() => window.IsothermAndroid?.openPermissions?.()}>Freigaben prüfen</button>
+          {/if}
+          {#if status.camera.error}
+            <details class="nocam-details">
+              <summary>Technische Details</summary>
+              <CopyError text={status.camera.error} context="USB-Kamera" code />
+            </details>
           {/if}
         </div>
       {/if}
     </div>
-    {#if camera.status === 'on' && !fullscreen}
+    {#if camera.status === 'on' && !fullscreen && status?.camera.connected && frame}
       <!-- Fine alignment right under the image, so the effect is visible while adjusting. -->
       <div class="nudge" aria-label="Kamerabild ausrichten">
         <button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>
@@ -446,6 +456,9 @@
         <button class="primary rec-btn" onclick={startSession} disabled={!status?.camera.connected}>
           ● Messung starten
         </button>
+        {#if status && !status.camera.connected}
+          <p class="hint">Zum Aufnehmen die Wärmebildkamera anschließen. Gespeicherte Messungen: Reiter „Messungen“.</p>
+        {/if}
         {#if lastStopped}
           <button class="link-btn" onclick={() => onopensession?.(lastStopped!)}>→ Gerade beendete Messung auswerten</button>
         {/if}
@@ -498,7 +511,7 @@
     </details>
 
     <!-- Measuring regions --------------------------------------------------->
-    <details open>
+    <details open={wide || regions.length > 0}>
       <summary>Messpunkte ({regions.length})</summary>
       {#if !regions.length}
         <p class="hint">
@@ -546,7 +559,7 @@
     </details>
 
     <!-- Display ----------------------------------------------------------->
-    <details open>
+    <details open={wide}>
       <summary>Anzeige</summary>
       <div class="palettes">
         {#each palettes as p (p.id)}
@@ -582,7 +595,7 @@
     </details>
 
     <!-- Phone camera overlay ---------------------------------------------->
-    <details open={camera.on}>
+    <details open={wide && camera.on}>
       <summary>Kamerabild</summary>
       {#if !cameraSupported()}
         <p class="hint">Nur direkt auf dem Gerät verfügbar (Android-App oder localhost), nicht über das Netzwerk per http.</p>
@@ -659,7 +672,7 @@
     </details>
 
     <!-- Calibration ------------------------------------------------------->
-    <details open={!status?.correction.available}>
+    <details open={wide && !status?.correction.available}>
       <summary>Halo-Korrektur</summary>
       <p class="hint">
         Kamera auf eine große, gleichmäßig temperierte Fläche richten (Innenwand, Tür, Karton) und während der
@@ -752,64 +765,44 @@
       font-size: 13px;
     }
   }
+  @media (max-width: 820px) {
+    /* Phone: the toolbar fits in one row. */
+    .toolbar .lbl {
+      display: none;
+    }
+  }
   .nocam {
     position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    max-width: min(90%, 520px);
-    padding: 14px 18px;
-    border-radius: 8px;
-    background: rgba(15, 17, 20, 0.88);
-    border: 1px solid #3a3f47;
-    display: grid;
-    gap: 6px;
-    text-align: center;
-    pointer-events: none;
-  }
-  .nudge {
+    inset: 0;
+    z-index: 2;
     display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
+    flex-direction: column;
     align-items: center;
-    gap: 4px;
-    margin: 6px 0 0;
-  }
-  .nudge button {
-    min-width: 40px;
-    min-height: 40px;
-    padding: 4px 6px;
-  }
-  .nudge .match {
-    font-size: 12px;
-    min-width: 40px;
+    justify-content: center;
+    gap: 10px;
+    padding: 18px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--line);
     text-align: center;
-    color: var(--muted);
   }
-  .nudge .match.good {
-    color: var(--ok);
+  .nocam b {
+    font-size: 17px;
   }
-  .slider {
-    display: grid;
-    gap: 4px;
-    margin: 8px 0;
-  }
-  .sensors {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 2px 10px;
-    margin: 6px 0;
-    font-size: 13px;
-  }
-  .sensors dt {
-    color: var(--muted, #9aa3ad);
-  }
-  .sensors dd {
+  .nocam p {
     margin: 0;
+    color: var(--muted);
+    max-width: 30em;
   }
+  .nocam .button,
   .nocam button {
-    pointer-events: auto;
-    margin-top: 4px;
+    min-height: 44px;
+    min-width: min(100%, 280px);
+  }
+  .nocam-details {
+    max-width: 100%;
+    color: var(--muted);
+    font-size: 12px;
   }
   .livechart {
     flex: none;
