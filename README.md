@@ -29,13 +29,22 @@ hält sie aktuell.
 4. Updates: Obtainium prüft regelmäßig auf neue Releases und meldet sie; ein
    Tipp auf „Aktualisieren“ genügt.
 
+Beim ersten Start zeigt die App die **Freigaben**: USB-Wärmebildkamera, Kamera
+des Handys (Kamerabild unter dem Wärmebild), Standort (GPS-Ort für Messungen),
+Dateien und Benachrichtigungen – jeweils mit Zustand und Knopf „Freigeben“. Hat
+man eine Frage zweimal abgelehnt, zeigt Android keinen Dialog mehr; der Knopf
+öffnet dann die App-Einstellungen. Später erreichbar über „Freigaben“ im Hinweis
+„Keine Kamera“.
+
 Kamera anschließen: mit einem **USB-C-OTG-Adapter** einstecken. Android fragt
 „Isotherm öffnen, wenn die Kamera angeschlossen ist?“ – **„Immer“** ankreuzen,
 dann entfällt die Frage künftig. Die App startet einen kleinen Server auf dem
 Handy und zeigt dieselbe Oberfläche wie am PC. Aufnahmen laufen auch bei
 ausgeschaltetem Bildschirm weiter (Hinweis in der Benachrichtigungsleiste,
-dort auch „Beenden“). Messungen liegen unter
-`Android/data/io.github.tna76874.isotherm/files/data`; Rohdaten, CSV und Fotos
+dort auch „Beenden“). Messungen liegen mit der Freigabe „Dateien“ unter
+`Dokumente/Isotherm` (bisherige Messungen werden beim nächsten Start dorthin
+verschoben), sonst unter `Android/data/io.github.tna76874.isotherm/files/data`;
+Rohdaten, CSV und Fotos
 landen über die Download-Knöpfe in `Download/Isotherm`.
 
 > Optional: In Obtainium unter *Einstellungen* ein GitHub-Token eintragen, falls
@@ -197,7 +206,9 @@ Einen Rohmitschnitt der Kamera zum Testen erzeugen: `make clip`, abspielen mit
 Ein Release entsteht durch einen Versions-Tag:
 
 ```sh
-make release VERSION=v0.2.0      # = git tag -a v0.2.0 && git push origin v0.2.0
+make bump                  # 0.1.1 → 0.1.2: Version in Cargo.toml/package.json, Commit, Tag
+make bump BUMP=minor       # 0.1.1 → 0.2.0 (BUMP=major → 1.0.0)
+make release               # Branch und Tag nach origin pushen
 ```
 
 Die Pipeline (`.github/workflows/release.yml`) baut dann die Linux-Pakete für

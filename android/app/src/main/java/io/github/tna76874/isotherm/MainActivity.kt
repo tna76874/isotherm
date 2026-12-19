@@ -3,9 +3,11 @@ package io.github.tna76874.isotherm
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ContentValues
+import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -18,7 +20,9 @@ import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -26,6 +30,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -40,25 +45,31 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private var fullscreenView: View? = null
+    private var permissionsView: PermissionsView? = null
     private val main = Handler(Looper.getMainLooper())
+
+    /** WebView requests waiting for an Android permission answer. */
+    private var pendingMedia: PermissionRequest? = null
+    private var pendingGeo: Pair<String, GeolocationPermissions.Callback>? = null
+
+    /** USB access answered or camera plugged/unplugged: update the start screen. */
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            permissionsView?.refresh()
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
-        startForegroundService(Intent(this, ServerService::class.java))
-
         root = FrameLayout(this)
         web = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0f1114"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.setGeolocationEnabled(true)
             addJavascriptInterface(Bridge(), "IsothermAndroid")
             webViewClient = object : WebViewClient() {
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -78,11 +89,96 @@ class MainActivity : Activity() {
                     fullscreenView = null
                     setFullscreen(false)
                 }
+
+                // Phone camera for the web UI (getUserMedia); only video is ever granted.
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE !in request.resources) {
+                        request.deny()
+                    } else if (Permissions.granted(this@MainActivity, Manifest.permission.CAMERA)) {
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                    } else {
+                        pendingMedia?.deny()
+                        pendingMedia = request
+                        Permissions.request(this@MainActivity, Permissions.Item.CAMERA)
+                    }
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                    if (pendingMedia == request) pendingMedia = null
+                }
+
+                // GPS for the web UI (navigator.geolocation).
+                override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                    if (Permissions.state(this@MainActivity, Permissions.Item.LOCATION) == Permissions.State.GRANTED) {
+                        callback.invoke(origin, true, false)
+                    } else {
+                        pendingGeo?.let { (o, cb) -> cb.invoke(o, false, false) }
+                        pendingGeo = origin to callback
+                        Permissions.request(this@MainActivity, Permissions.Item.LOCATION)
+                    }
+                }
             }
         }
         root.addView(web, ViewGroup.LayoutParams(-1, -1))
         setContentView(root)
+
+        val filter = IntentFilter().apply {
+            addAction(ServerService.ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        // First start: ask for everything before the server picks its data folder.
+        if (Permissions.setupDone(this)) startServer() else showPermissions()
         main.postDelayed({ load() }, 300)
+    }
+
+    private fun startServer() {
+        startForegroundService(Intent(this, ServerService::class.java))
+    }
+
+    private fun showPermissions() {
+        permissionsView?.let { it.refresh(); return }
+        val v = PermissionsView(this) {
+            Permissions.setSetupDone(this)
+            hidePermissions()
+            startServer()
+        }
+        permissionsView = v
+        root.addView(v, ViewGroup.LayoutParams(-1, -1))
+    }
+
+    private fun hidePermissions() {
+        permissionsView?.let { root.removeView(it) }
+        permissionsView = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from the system settings.
+        permissionsView?.refresh()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(usbReceiver)
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        pendingMedia?.let {
+            if (Permissions.granted(this, Manifest.permission.CAMERA)) {
+                it.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+            } else {
+                it.deny()
+            }
+            pendingMedia = null
+        }
+        pendingGeo?.let { (origin, cb) ->
+            cb.invoke(origin, Permissions.state(this, Permissions.Item.LOCATION) == Permissions.State.GRANTED, false)
+            pendingGeo = null
+        }
+        permissionsView?.refresh()
     }
 
     private fun load() {
@@ -104,13 +200,15 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         // Camera plugged in while the app is open.
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            startForegroundService(Intent(this, ServerService::class.java))
+            permissionsView?.refresh()
+            if (Permissions.setupDone(this)) startServer()
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            permissionsView != null && Permissions.setupDone(this) -> hidePermissions()
             fullscreenView != null -> web.webChromeClient?.onHideCustomView()
             web.canGoBack() -> web.goBack()
             else -> moveTaskToBack(true) // keep running; quit from the notification
@@ -119,6 +217,16 @@ class MainActivity : Activity() {
 
     /** Saving files from the web UI (blob downloads do not work in a WebView). */
     inner class Bridge {
+        /** Opens the permission screen (e.g. from the "no camera" hint). */
+        @JavascriptInterface
+        fun openPermissions() {
+            main.post { showPermissions() }
+        }
+
+        /** Permission states as JSON: {"usb":"granted|missing|no_device", "camera":…, …}. */
+        @JavascriptInterface
+        fun permissions(): String = Permissions.json(this@MainActivity)
+
         @JavascriptInterface
         fun saveFile(name: String, mime: String, base64: String) {
             thread {

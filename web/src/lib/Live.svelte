@@ -309,6 +309,9 @@
         <div class="nocam">
           <b>Keine Kamera</b>
           {#if status.camera.error}<code>{status.camera.error}</code>{/if}
+          {#if window.IsothermAndroid?.openPermissions}
+            <button class="primary" onclick={() => window.IsothermAndroid?.openPermissions?.()}>Freigaben</button>
+          {/if}
         </div>
       {/if}
     </div>
@@ -554,6 +557,10 @@
     gap: 6px;
     text-align: center;
     pointer-events: none;
+  }
+  .nocam button {
+    pointer-events: auto;
+    margin-top: 4px;
   }
   .nocam code {
     font-size: 13px;

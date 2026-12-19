@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import java.io.File
 
 /**
  * Keeps the server and the camera connection alive, also with the screen off,
@@ -35,6 +36,11 @@ class ServerService : Service() {
 
         @Volatile
         var port: Int = 0
+            private set
+
+        /** Folder the running server stores measurements in. */
+        @Volatile
+        var dataDir: String? = null
             private set
 
         fun isCamera(d: UsbDevice?) = d != null && d.vendorId == VID && d.productId == PID
@@ -62,9 +68,10 @@ class ServerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val data = (getExternalFilesDir(null) ?: filesDir).resolve("data").apply { mkdirs() }
+        val data = chooseDataDir()
         val p = Native.start(data.absolutePath, PORT)
         port = if (p > 0) p else PORT
+        dataDir = data.absolutePath
         Log.i(TAG, "server on port $port, data in $data")
 
         val filter = IntentFilter().apply {
@@ -91,6 +98,34 @@ class ServerService : Service() {
         }
         connect()
         return START_STICKY
+    }
+
+    /**
+     * Documents/Isotherm when the app may write there (moving what was recorded in the
+     * app folder before), else the app folder.
+     */
+    private fun chooseDataDir(): File {
+        val appDir = (getExternalFilesDir(null) ?: filesDir).resolve("data")
+        if (Permissions.filesGranted(this)) {
+            val shared = Permissions.publicDataDir()
+            if (shared.isDirectory || shared.mkdirs()) {
+                runCatching { migrate(appDir, shared) }.onFailure { Log.w(TAG, "moving data: $it") }
+                return shared
+            }
+            Log.w(TAG, "cannot create $shared")
+        }
+        return appDir.apply { mkdirs() }
+    }
+
+    private fun migrate(from: File, to: File) {
+        for (f in from.listFiles().orEmpty()) {
+            val target = File(to, f.name)
+            if (target.exists()) continue
+            if (!f.renameTo(target)) {
+                f.copyRecursively(target)
+                f.deleteRecursively()
+            }
+        }
     }
 
     /** Opens the camera if it is plugged in, asking for access when needed. */

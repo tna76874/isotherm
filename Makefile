@@ -229,12 +229,33 @@ android: $(WEB_STAMP) ## Android-APK bauen (braucht ANDROID_HOME, NDK, cargo-ndk
 keystore: ## Android-Signierschlüssel einmalig erzeugen (für GitHub-Secrets)
 	packaging/android/make-keystore.sh
 
+.PHONY: bump
+bump: ## Version erhöhen, committen, taggen: make bump [BUMP=patch|minor|major]
+	@test -z "$$(git status --porcelain)" || { printf "$(R)Fehler:$(N) Erst alle Änderungen committen.\n" >&2; exit 1; }
+	@last=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0); \
+	set -- $$(echo "$${last#v}" | tr '.-' '  '); ma=$${1:-0}; mi=$${2:-0}; pa=$${3:-0}; \
+	case "$(BUMP)" in \
+	  major) ma=$$((ma+1)); mi=0; pa=0;; \
+	  minor) mi=$$((mi+1)); pa=0;; \
+	  patch|"") pa=$$((pa+1));; \
+	  *) printf "$(R)Fehler:$(N) BUMP=patch, minor oder major.\n" >&2; exit 1;; \
+	esac; \
+	new="$$ma.$$mi.$$pa"; \
+	sed -i "0,/^version = \".*\"/s//version = \"$$new\"/" Cargo.toml; \
+	(cd web && npm version "$$new" --no-git-tag-version --allow-same-version >/dev/null); \
+	awk -v v="$$new" '/^name = "isotherm/{f=1} f && /^version = /{$$0="version = \"" v "\""; f=0} {print}' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock; \
+	git add Cargo.toml Cargo.lock web/package.json web/package-lock.json; \
+	git commit -q -m "Version v$$new"; \
+	git tag -a "v$$new" -m "Isotherm v$$new"; \
+	printf "$(G)✓ $$last → v$$new$(N) (Commit und Tag lokal). Veröffentlichen: $(B)make release$(N)\n"
+
 .PHONY: release
-release: ## Release taggen und pushen: make release VERSION=v0.2.0 (baut alles auf GitHub)
-	@case "$(VERSION)" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) VERSION=v1.2.3 angeben.\n" >&2; exit 1;; esac
-	git tag -a $(VERSION) -m "Isotherm $(VERSION)"
-	git push origin $(VERSION)
-	@printf "$(G)✓ Tag $(VERSION) gepusht.$(N) Die Pipeline baut jetzt APK und Linux-Pakete:\n  https://github.com/tna76874/isotherm/actions\n"
+release: ## Branch und Release-Tag pushen (Standard: Tag des letzten bump) – baut alles auf GitHub
+	@tag="$(TAG)"; [ -n "$$tag" ] || tag=$$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null); \
+	case "$$tag" in v[0-9]*) ;; *) printf "$(R)Fehler:$(N) Kein Versions-Tag auf HEAD: erst $(B)make bump$(N) oder TAG=v1.2.3 angeben.\n" >&2; exit 1;; esac; \
+	git rev-parse -q --verify "refs/tags/$$tag" >/dev/null || git tag -a "$$tag" -m "Isotherm $$tag"; \
+	git push origin HEAD && git push origin "$$tag" && \
+	printf "$(G)✓ Tag $$tag gepusht.$(N) Die Pipeline baut jetzt APK und Linux-Pakete:\n  https://github.com/tna76874/isotherm/actions\n"
 
 # ---- Aufräumen -------------------------------------------------------------
 .PHONY: clean

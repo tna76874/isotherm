@@ -6,6 +6,8 @@ declare global {
     IsothermAndroid?: {
       saveFile(name: string, mime: string, base64: string): void
       download(url: string, name: string): void
+      openPermissions?(): void
+      permissions?(): string
     }
   }
 }
