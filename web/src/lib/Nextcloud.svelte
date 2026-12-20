@@ -396,7 +396,10 @@
     grid-template-columns: 1fr auto;
   }
   form.row3 {
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  form.row3 input {
+    grid-column: 1 / -1;
   }
   section {
     display: grid;

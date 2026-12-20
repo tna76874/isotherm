@@ -923,17 +923,27 @@ impl Cloud {
                 }
             }
         }
-        let jobs = s.endpoints.len();
-        let error = i.errors.iter().find(|(ep, _)| s.endpoint(ep).is_some()).map(|(ep, e)| match s.endpoint(ep) {
-            Some(x) if jobs > 1 => format!("{}: {e}", x.name),
-            _ => e.clone(),
+        // An account that lets Isotherm in no more: its endpoints are not
+        // compared until it is logged in again, and say so.
+        let errors: BTreeMap<&String, String> = s
+            .endpoints
+            .iter()
+            .filter_map(|e| match i.errors.get(&e.id) {
+                Some(x) => Some((&e.id, x.clone())),
+                None if i.locked.contains(&e.host) => Some((&e.id, Fail::Auth.to_string())),
+                None => None,
+            })
+            .collect();
+        let error = s.endpoints.iter().find_map(|e| {
+            let x = errors.get(&e.id)?;
+            Some(if s.endpoints.len() > 1 { format!("{}: {x}", e.name) } else { x.clone() })
         });
         json!({
             "hosts": s.hosts.iter().map(|h| json!({ "id": h.id, "server": h.acc.server, "user": h.acc.login, "locked": i.locked.contains(&h.id) })).collect::<Vec<_>>(),
             "endpoints": s.endpoints.iter().map(|e| json!({
                 "id": e.id, "name": e.name, "host": e.host, "folder": e.folder,
                 "default": s.default.as_ref() == Some(&e.id),
-                "error": i.errors.get(&e.id),
+                "error": errors.get(&e.id),
                 "pending": i.pending.get(&e.id).copied().unwrap_or(0),
             })).collect::<Vec<_>>(),
             "projects": s.projects.iter().map(|p| json!({ "id": p.id, "name": p.name, "endpoint": p.endpoint })).collect::<Vec<_>>(),

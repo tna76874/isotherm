@@ -855,6 +855,11 @@ fn several_servers() {
     c.inner.lock().unwrap().locked.insert(host2.clone());
     let info = c.info();
     assert!(info["locked_out"] == true && info["hosts"][1]["locked"] == true);
+    // Also once the error is cleared (by "sync now"), it says so until logged in again.
+    c.inner.lock().unwrap().errors.clear();
+    let info = c.info();
+    assert!(info["error"].as_str().unwrap().contains("nicht mehr hinein"), "{}", info["error"]);
+    assert!(info["endpoints"][1]["error"].is_string() && info["endpoints"][0]["error"].is_null());
     assert_eq!(c.jobs().len(), 1);
     // Removing the account takes its endpoints along; the project goes to the default one.
     c.remove_host(&host2).unwrap();
