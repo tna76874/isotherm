@@ -8,6 +8,12 @@ export interface CameraStatus {
   frames: number
   fps: number
   error: string | null
+  /** The camera brings its own visual picture (FLIR ONE). */
+  picture?: boolean
+  /** How its temperatures are computed, if not given by the camera. */
+  radiometry?: string | null
+  width?: number
+  height?: number
 }
 
 export interface CorrectionStatus {
@@ -92,7 +98,7 @@ export interface SessionMeta {
   dropped: number
   markers: number
   record_every: number
-  camera?: { device: string | null; card: string | null }
+  camera?: { device: string | null; card: string | null; radiometry?: string }
   flatfields?: { from_seq: number; file: string }[]
   /** How the image was shown while measuring, from which frame on. */
   orientation?: (Orient & { from_seq: number })[]
@@ -305,6 +311,8 @@ export const api = {
   /** The view was turned or mirrored during the measurement. */
   setOrientation: (o: Orient) => call<unknown>('POST', '/api/session/orientation', o),
   stopSession: () => call<SessionMeta>('POST', '/api/session/stop'),
+  /** How the camera's own picture (FLIR ONE) lies under the thermal image; stored with its pictures. */
+  setPictureView: (v: { a: number[]; b: number[]; mode: string; strength: number }) => call<unknown>('POST', '/api/camera/view', v),
   device: () => call<DeviceSettings>('GET', '/api/device'),
   setDevice: (patch: { name?: string; operator?: string; projects?: ProjectRef[] }) => call<DeviceSettings>('POST', '/api/device', patch),
   marker: (label: string, kind: string, note = '', sensors?: Record<string, unknown>) =>

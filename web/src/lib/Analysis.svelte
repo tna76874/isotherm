@@ -9,7 +9,7 @@
   import CopyError from './CopyError.svelte'
   import SensorPanel from './SensorPanel.svelte'
   import { camera } from './camera.svelte'
-  import { loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
+  import { loadCameraBlob, loadCameraIndex, loadCameraPic, overlayFor, type CameraPic } from './camrec.svelte'
   import { orientOf, quarter, type Orient } from './orient'
   import { IDENTITY, applyFix, autoAlign, corrected as withFix, dragged, makeFix, nudge, rewrite, stageZoom, type Fix, type Gesture } from './realign'
   import { sessionScale, smartScale } from './colorrange'
@@ -167,6 +167,8 @@
     stats = null
     playing = false
     camIndex = null
+    phoneIndex = null
+    closePhone()
     clearCamCache()
     tool = null
     selected = null
@@ -183,6 +185,7 @@
       turnBy = typeof a.turnBy === 'number' ? quarter(a.turnBy) : 0
       timeline = await api.timeline(id)
       camIndex = await loadCameraIndex(id).catch(() => null)
+      phoneIndex = await loadCameraIndex(id, 'phone').catch(() => null)
       camFix = null
       camMsg = ''
       camEdit = false
@@ -423,6 +426,31 @@
     const f = frame, id = meta?.id
     if (f && id && camShow && camIndex?.has(f.seq) && !camCache.has(`${id}:${f.seq}`)) camFor(id, f.seq).catch(() => {})
   })
+  // --- phone pictures besides a FLIR ONE's own (phone.mjpg), in full size -------------
+  let phoneIndex = $state<Map<number, CameraPic> | null>(null)
+  /** The phone picture shown large: its address and what was read in it. */
+  let phoneView = $state<{ url: string; p: CameraPic; lines: string[] } | null>(null)
+  let phoneBusy = $state(false)
+  function closePhone() {
+    if (phoneView) URL.revokeObjectURL(phoneView.url)
+    phoneView = null
+  }
+  async function openPhone() {
+    const p = frame && phoneIndex?.get(frame.seq)
+    if (!p || !meta || phoneBusy) return
+    phoneBusy = true
+    try {
+      const blob = await loadCameraBlob(meta.id, p, 'phone')
+      closePhone()
+      const lines = (ocrResult?.lines ?? []).filter((l) => l.source === 'phone' && l.seq === (p.seq)).map((l) => l.text)
+      phoneView = { url: URL.createObjectURL(blob), p, lines }
+    } catch (e) {
+      loadError = `Handyfoto: ${(e as Error).message}`
+    } finally {
+      phoneBusy = false
+    }
+  }
+
   // --- documentation: transcript, text in pictures, package ------------------------
   let transcript = $state.raw<Transcript | null>(null)
   let ocrResult = $state.raw<OcrResult | null>(null)
@@ -480,9 +508,9 @@
   }
   const hasTranscript = (m: Marker) => !!transcript?.tracks.some((t) => t.start_ms === m.time_ms)
   async function runOcr() {
-    if (!meta || !camIndex) return
+    if (!meta || (!camIndex && !phoneIndex)) return
     const id = meta.id
-    const r = await ocrSession(id, camIndex)
+    const r = await ocrSession(id, camIndex, phoneIndex)
     if (r && meta?.id === id) ocrResult = r
   }
   async function downloadReport() {
@@ -856,6 +884,10 @@
   })
 
   function onKey(e: KeyboardEvent) {
+    if (phoneView) {
+      if (e.key === 'Escape') closePhone()
+      return
+    }
     const tag = (e.target as HTMLElement).tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !meta) return
     if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -1068,6 +1100,17 @@
                 {/if}
               {/if}
             </div>
+            {#if phoneIndex && frame}
+              {@const pp = phoneIndex.get(frame.seq)}
+              <div class="camfade">
+                <button onclick={openPhone} disabled={!pp || phoneBusy} title="Foto der Handykamera zu diesem Moment, in voller Auflösung (zusätzlich zum Bild der FLIR ONE)"
+                  >📱 Handyfoto (HD)</button
+                >
+                <span class="hint cam-info">
+                  {#if !pp}kein Handyfoto zu diesem Bild{:else}{pp.width}×{pp.height}{#if pp.dt_ms} · {Math.abs(pp.dt_ms)} ms {pp.dt_ms > 0 ? 'später' : 'früher'}{/if}{/if}
+                </span>
+              </div>
+            {/if}
             {#if camShow && camEdit}
               <div class="camedit" aria-label="Kamerabild ausrichten">
                 <span class="hint"><b>Kamerabild im Bild verschieben:</b> ziehen · Größe: Mausrad oder zwei Finger · Drehen: Umschalt + ziehen oder zwei Finger. Der weiße Rahmen ist das Wärmebild.</span>
@@ -1267,14 +1310,14 @@
             </div>
             <div>
               <b>Text in den Kamerabildern erkennen</b>
-              {#if !camIndex}
+              {#if !camIndex && !phoneIndex}
                 <p class="hint">Diese Messung hat keine Kamerabilder.</p>
               {:else}
                 <div class="doc-controls">
                   <button class="primary" onclick={runOcr} disabled={ocr.busy}>{ocr.busy ? 'Läuft …' : ocrResult ? 'Erneut erkennen' : 'Text erkennen'}</button>
                   {#if ocr.busy}<button class="ghost" onclick={() => (ocr.cancel = true)}>Abbrechen</button>{/if}
                 </div>
-                <p class="hint">Sichtet alle Bilder und liest je Szene die zwei schärfsten: Schilder, Typenschilder, Beschriftungen, auch schräg oder klein.</p>
+                <p class="hint">Sichtet alle Bilder und liest je Szene die zwei schärfsten: Schilder, Typenschilder, Beschriftungen, auch schräg oder klein.{#if phoneIndex} Mit FLIR ONE: ihr Kamerabild und die Handyfotos (HD).{/if}</p>
               {/if}
               {#if ocr.status}<p class="hint">{ocr.status}</p>{/if}
               {#if ocr.busy && ocr.progress !== null}<progress value={ocr.progress}></progress>{/if}
@@ -1349,7 +1392,54 @@
   </div>
 </div>
 
+{#if phoneView}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="lightbox" onclick={closePhone}>
+    <div class="lightbar" onclick={(e) => e.stopPropagation()}>
+      <span>📱 Handyfoto {phoneView.p.width}×{phoneView.p.height}, Bild {phoneView.p.seq}</span>
+      <a href={phoneView.url} target="_blank" rel="noopener">In voller Größe öffnen</a>
+      <a href={phoneView.url} download="{meta?.id ?? 'messung'}-handyfoto-{phoneView.p.seq}.jpg">Speichern</a>
+      <button onclick={closePhone}>✕ Schließen</button>
+    </div>
+    <img src={phoneView.url} alt="Handyfoto zu Bild {phoneView.p.seq}" />
+    {#if phoneView.lines.length}
+      <p class="lighttext">Gelesen: {phoneView.lines.join(' · ')}</p>
+    {/if}
+  </div>
+{/if}
+
 <style>
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgb(0 0 0 / 0.9);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    overflow: auto;
+  }
+  .lightbox img {
+    max-width: 100%;
+    max-height: calc(100vh - 90px);
+    object-fit: contain;
+  }
+  .lightbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    color: #fff;
+  }
+  .lightbar a {
+    color: #9cf;
+  }
+  .lighttext {
+    color: #fff;
+    max-width: 90ch;
+  }
   .analysis {
     flex: 1;
     display: grid;

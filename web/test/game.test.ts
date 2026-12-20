@@ -53,3 +53,16 @@ test('every emoji of the game is in its font', () => {
   const missing = [...new Set(text.match(/\p{Emoji_Presentation}|\p{Extended_Pictographic}(?=\uFE0F)/gu))].filter((c) => !have.has(c.codePointAt(0)!))
   assert.deepEqual(missing, [])
 })
+
+test('a FLIR ONE frame (80×60) gives the same play field', () => {
+  const raw = new Uint16Array(80 * 60)
+  // Somebody in the upper left corner, like in frame(true) above.
+  for (let y = 0; y < 60; y++) for (let x = 0; x < 80; x++) raw[y * 80 + x] = fromC(x < 12 && y < 19 ? 34 : 20)
+  const small = { width: 80, height: 60, raw } as unknown as Frame
+  const v = new Analyzer().analyze(small, [{ x0: 0, x1: 64 }], { delta: 2, mirror: false, turn: 0 }, false)
+  assert.deepEqual([v.gw, v.gh, v.frame.width, v.frame.height], [64, 48, 256, 192])
+  const n = v.mask.reduce((x, y) => x + y, 0)
+  assert.ok(Math.abs(n - 150) < 25, `${n} cells`)
+  assert.equal(v.mask[0], 1)
+  assert.equal(v.mask[47 * 64 + 63], 0)
+})

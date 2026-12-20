@@ -26,6 +26,9 @@ pub struct Pipeline {
     pub calibration: Option<Calibration>,
     pub recorder: Option<Recorder>,
     pub last_seq: u32,
+    /// How the camera's own picture (FLIR ONE) lies under the thermal image,
+    /// as last set by the live view; stored with each picture.
+    pub picture_view: Option<crate::session::PictureView>,
 }
 
 #[derive(Serialize)]
@@ -61,6 +64,7 @@ impl Pipeline {
             calibration: None,
             recorder: None,
             last_seq: 0,
+            picture_view: None,
         }
     }
 

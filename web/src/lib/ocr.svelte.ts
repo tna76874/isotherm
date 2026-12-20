@@ -15,11 +15,11 @@
 //
 // ocr.json:
 //   { engine, lang, created, pictures, scenes, read, lines: [{ seq, time_ms,
-//     text, conf, box: [x0, y0, x1, y1] (0..1 of the picture) }],
+//     text, conf, box: [x0, y0, x1, y1] (0..1 of the picture), source? }],
 //     texts: [{ text, conf, seqs, first_ms }] }
 
 import { store } from './api'
-import type { CameraPic } from './camrec.svelte'
+import type { CameraPic, PicStream } from './camrec.svelte'
 import { OCR_ENGINE } from './ppocr'
 import type { PpocrMsg, ReadLine } from './ppocr.worker'
 import { SAMPLE, SCAN_LONG, choose, ocrResult, plausible, scenesOf, seen, type OcrLine, type OcrResult, type OcrText, type Seen } from './ocrscan'
@@ -37,8 +37,8 @@ export async function loadOcr(id: string): Promise<OcrResult | null> {
 }
 
 /** Pixels of a picture with its long side at `long`. */
-async function smallOf(id: string, p: CameraPic, long: number) {
-  const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
+async function smallOf(id: string, p: CameraPic, long: number, stream: PicStream) {
+  const blob = new Blob([await store.mediaSlice(id, `${stream}.mjpg`, p.off, p.len)], { type: 'image/jpeg' })
   const s = Math.min(1, long / Math.max(p.width, p.height))
   const w = Math.max(9, Math.round(p.width * s)), h = Math.max(8, Math.round(p.height * s))
   const bmp = await createImageBitmap(blob, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' })
@@ -79,7 +79,12 @@ function reader(onload: (part: number) => void) {
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
-export async function ocrSession(id: string, index: Map<number, CameraPic>): Promise<OcrResult | null> {
+/**
+ * Reads the text in the camera pictures (`index`, camera.mjpg) and, with a
+ * FLIR ONE, in the phone camera's pictures besides (`phone`, phone.mjpg;
+ * those lines have `source: "phone"`).
+ */
+export async function ocrSession(id: string, index: Map<number, CameraPic> | null, phone: Map<number, CameraPic> | null = null): Promise<OcrResult | null> {
   if (ocr.busy) return null
   ocr.busy = true
   ocr.cancel = false
@@ -87,51 +92,62 @@ export async function ocrSession(id: string, index: Map<number, CameraPic>): Pro
   ocr.progress = 0
   const readers: ReturnType<typeof reader>[] = []
   try {
-    // Own pictures only (a frame that refers to a neighbour's shows the same).
-    const pics = [...index.values()].filter((p) => !p.dt_ms).sort((a, b) => a.seq - b.seq)
-    const step = Math.max(1, Math.ceil(pics.length / SAMPLE))
-    const all: Seen<CameraPic>[] = []
-    for (let i = 0; i < pics.length; i += step) {
-      if (ocr.cancel) return null
-      all.push(seen(pics[i], await smallOf(id, pics[i], SCAN_LONG)))
-      if (i % (step * 20) === 0) {
-        ocr.status = `Bilder sichten: ${Math.min(i + step, pics.length)} von ${pics.length} …`
-        ocr.progress = (0.3 * i) / pics.length
-        await tick()
-      }
-    }
-    const scenes = scenesOf(all)
-    const toRead = choose(scenes)
+    const streams = ([['camera', index], ['phone', phone]] as const).filter((s): s is readonly [PicStream, Map<number, CameraPic>] => !!s[1]?.size)
     const lines: OcrLine[] = []
-    if (toRead.length) {
-      ocr.status = 'Texterkennung wird geladen (einmalig ≈ 13 MB) …'
-      const load = (part: number) => (ocr.status = `Texterkennung wird geladen (einmalig ≈ 13 MB): ${Math.round(part * 100)} % …`)
-      // The first one fetches the models, the second finds them in the browser's storage.
-      readers.push(reader(load))
-      await readers[0].ask(null)
-      if (toRead.length > 3 && (navigator.hardwareConcurrency ?? 1) >= 6) readers.push(reader(() => {}))
+    const n = { pictures: 0, scenes: 0, read: 0 }
+    for (const [k, [stream, idx]] of streams.entries()) {
+      const name = stream === 'phone' ? 'Handyfotos: ' : ''
+      // Each stream gets its share of the progress bar.
+      const part = (x: number) => (k + x) / streams.length
+      // Own pictures only (a frame that refers to a neighbour's shows the same).
+      const pics = [...idx.values()].filter((p) => !p.dt_ms).sort((a, b) => a.seq - b.seq)
+      const step = Math.max(1, Math.ceil(pics.length / SAMPLE))
+      const all: Seen<CameraPic>[] = []
+      for (let i = 0; i < pics.length; i += step) {
+        if (ocr.cancel) return null
+        all.push(seen(pics[i], await smallOf(id, pics[i], SCAN_LONG, stream)))
+        if (i % (step * 20) === 0) {
+          ocr.status = `${name}Bilder sichten: ${Math.min(i + step, pics.length)} von ${pics.length} …`
+          ocr.progress = part((0.3 * i) / pics.length)
+          await tick()
+        }
+      }
+      const scenes = scenesOf(all)
+      const toRead = choose(scenes)
+      n.pictures += pics.length
+      n.scenes += scenes.length
+      n.read += toRead.length
+      if (!toRead.length) continue
+      if (!readers.length) {
+        ocr.status = 'Texterkennung wird geladen (einmalig ≈ 13 MB) …'
+        const load = (x: number) => (ocr.status = `Texterkennung wird geladen (einmalig ≈ 13 MB): ${Math.round(x * 100)} % …`)
+        // The first one fetches the models, the second finds them in the browser's storage.
+        readers.push(reader(load))
+        await readers[0].ask(null)
+        if (toRead.length > 3 && (navigator.hardwareConcurrency ?? 1) >= 6) readers.push(reader(() => {}))
+      }
       let next = 0, done = 0
       const work = async (rd: ReturnType<typeof reader>) => {
         while (next < toRead.length && !ocr.cancel) {
           const p = toRead[next++]
-          const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
+          const blob = new Blob([await store.mediaSlice(id, `${stream}.mjpg`, p.off, p.len)], { type: 'image/jpeg' })
           for (const l of await rd.ask(await createImageBitmap(blob))) {
             const conf = Math.round(l.conf * 100)
-            if (plausible(l.text, conf)) lines.push({ seq: p.seq, time_ms: p.time_ms, text: l.text, conf, box: l.box })
+            if (plausible(l.text, conf)) lines.push({ seq: p.seq, time_ms: p.time_ms, text: l.text, conf, box: l.box, ...(stream === 'phone' ? { source: stream } : {}) })
           }
           done++
-          ocr.status = `Text lesen: Bild ${done} von ${toRead.length} …`
-          ocr.progress = 0.3 + (0.7 * done) / toRead.length
+          ocr.status = `${name}Text lesen: Bild ${done} von ${toRead.length} …`
+          ocr.progress = part(0.3 + (0.7 * done) / toRead.length)
         }
       }
-      ocr.status = `Text lesen: ${toRead.length} Bilder …`
+      ocr.status = `${name}Text lesen: ${toRead.length} Bilder …`
       await Promise.all(readers.map(work))
       if (ocr.cancel) return null
-      lines.sort((a, b) => a.seq - b.seq)
     }
-    const result = ocrResult(OCR_ENGINE, { pictures: pics.length, scenes: scenes.length, read: toRead.length }, lines)
+    lines.sort((a, b) => a.seq - b.seq)
+    const result = ocrResult(OCR_ENGINE, n, lines)
     await store.putFile(id, 'ocr.json', JSON.stringify(result, null, 2))
-    ocr.status = `Fertig: ${result.texts.length} Texte auf ${new Set(lines.map((l) => l.seq)).size} Bildern (${pics.length} Bilder, ${scenes.length} Szenen, ${toRead.length} gelesen).`
+    ocr.status = `Fertig: ${result.texts.length} Texte auf ${new Set(lines.map((l) => `${l.source ?? ''}${l.seq}`)).size} Bildern (${n.pictures} Bilder, ${n.scenes} Szenen, ${n.read} gelesen).`
     ocr.progress = 1
     return result
   } catch (e) {

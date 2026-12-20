@@ -140,7 +140,7 @@ mod tests {
 
     fn make_session(data: &Path, frames: usize) -> String {
         let mut rec =
-            session::Recorder::start(data, "Test", "", 1, Default::default(), 1_000_000, None)
+            session::Recorder::start(data, "Test", "", 1, Default::default(), (isotherm_core::WIDTH, isotherm_core::HEIGHT), 1_000_000, None)
                 .unwrap();
         for i in 0..frames {
             rec.push(

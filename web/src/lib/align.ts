@@ -43,14 +43,26 @@ export interface Grad {
 const THERMAL_FOV = (56 * Math.PI) / 180
 const CAMERA_FOV = (70 * Math.PI) / 180
 
+/** Horizontal fields of view (long side), radians. */
+export interface Fov {
+  thermal: number
+  camera: number
+}
+
+/**
+ * FLIR ONE Gen 3: thermal 50° × 38°; its visual camera sees a little more
+ * (estimated, the alignment finds the exact scale).
+ */
+export const FLIR_ONE_FOV: Fov = { thermal: (50 * Math.PI) / 180, camera: (60 * Math.PI) / 180 }
+
 /**
  * Starting guess from the fields of view, both images centred. [factor]: what
  * this phone was found to need on top of that (some deliver a cropped or
  * zoomed picture to the web view), see camera.svelte.ts.
  */
-export function defaultAlign(camW: number, camH: number, tw: number, th: number, factor = 1): Align {
-  const camF = Math.max(camW, camH) / 2 / Math.tan(CAMERA_FOV / 2)
-  const thF = Math.max(tw, th) / 2 / Math.tan(THERMAL_FOV / 2)
+export function defaultAlign(camW: number, camH: number, tw: number, th: number, factor = 1, fov?: Fov): Align {
+  const camF = Math.max(camW, camH) / 2 / Math.tan((fov?.camera ?? CAMERA_FOV) / 2)
+  const thF = Math.max(tw, th) / 2 / Math.tan((fov?.thermal ?? THERMAL_FOV) / 2)
   // Both images upright on screen: not turned. (The focal length in pixels does
   // not depend on the orientation, so the scale is the same either way.)
   return { k: (camF / thF) * factor, rot: 0, cx: camW / 2, cy: camH / 2 }

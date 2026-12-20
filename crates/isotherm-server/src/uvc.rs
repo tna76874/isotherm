@@ -19,48 +19,48 @@ use std::time::{Duration, Instant};
 const fn ioc(dir: u32, nr: u32, size: usize) -> libc::c_ulong {
     ((dir << 30) | ((size as u32) << 16) | ((b'U' as u32) << 8) | nr) as libc::c_ulong
 }
-const NONE: u32 = 0;
-const WRITE: u32 = 1;
-const READ: u32 = 2;
+pub(crate) const NONE: u32 = 0;
+pub(crate) const WRITE: u32 = 1;
+pub(crate) const READ: u32 = 2;
 
 #[repr(C)]
-struct CtrlTransfer {
-    request_type: u8,
-    request: u8,
-    value: u16,
-    index: u16,
-    length: u16,
-    timeout: u32,
-    data: *mut libc::c_void,
+pub(crate) struct CtrlTransfer {
+    pub(crate) request_type: u8,
+    pub(crate) request: u8,
+    pub(crate) value: u16,
+    pub(crate) index: u16,
+    pub(crate) length: u16,
+    pub(crate) timeout: u32,
+    pub(crate) data: *mut libc::c_void,
 }
 
 #[repr(C)]
 struct SetInterface {
-    interface: u32,
-    altsetting: u32,
+    pub(crate) interface: u32,
+    pub(crate) altsetting: u32,
 }
 
 #[repr(C)]
-struct UsbIoctl {
-    ifno: libc::c_int,
-    ioctl_code: libc::c_int,
-    data: *mut libc::c_void,
+pub(crate) struct UsbIoctl {
+    pub(crate) ifno: libc::c_int,
+    pub(crate) ioctl_code: libc::c_int,
+    pub(crate) data: *mut libc::c_void,
 }
 
 #[repr(C)]
-struct Urb {
-    kind: u8,
-    endpoint: u8,
-    status: libc::c_int,
-    flags: libc::c_uint,
-    buffer: *mut libc::c_void,
-    buffer_length: libc::c_int,
-    actual_length: libc::c_int,
-    start_frame: libc::c_int,
-    number_of_packets: libc::c_int,
-    error_count: libc::c_int,
-    signr: libc::c_uint,
-    usercontext: *mut libc::c_void,
+pub(crate) struct Urb {
+    pub(crate) kind: u8,
+    pub(crate) endpoint: u8,
+    pub(crate) status: libc::c_int,
+    pub(crate) flags: libc::c_uint,
+    pub(crate) buffer: *mut libc::c_void,
+    pub(crate) buffer_length: libc::c_int,
+    pub(crate) actual_length: libc::c_int,
+    pub(crate) start_frame: libc::c_int,
+    pub(crate) number_of_packets: libc::c_int,
+    pub(crate) error_count: libc::c_int,
+    pub(crate) signr: libc::c_uint,
+    pub(crate) usercontext: *mut libc::c_void,
     // followed by `number_of_packets` IsoPacket entries
 }
 
@@ -72,23 +72,23 @@ struct IsoPacket {
     status: libc::c_uint,
 }
 
-const USBDEVFS_CONTROL: libc::c_ulong = ioc(READ | WRITE, 0, std::mem::size_of::<CtrlTransfer>());
-const USBDEVFS_SETINTERFACE: libc::c_ulong = ioc(READ, 4, std::mem::size_of::<SetInterface>());
-const USBDEVFS_SUBMITURB: libc::c_ulong = ioc(READ, 10, std::mem::size_of::<Urb>());
-const USBDEVFS_DISCARDURB: libc::c_ulong = ioc(NONE, 11, 0);
-const USBDEVFS_REAPURBNDELAY: libc::c_ulong =
+pub(crate) const USBDEVFS_CONTROL: libc::c_ulong = ioc(READ | WRITE, 0, std::mem::size_of::<CtrlTransfer>());
+pub(crate) const USBDEVFS_SETINTERFACE: libc::c_ulong = ioc(READ, 4, std::mem::size_of::<SetInterface>());
+pub(crate) const USBDEVFS_SUBMITURB: libc::c_ulong = ioc(READ, 10, std::mem::size_of::<Urb>());
+pub(crate) const USBDEVFS_DISCARDURB: libc::c_ulong = ioc(NONE, 11, 0);
+pub(crate) const USBDEVFS_REAPURBNDELAY: libc::c_ulong =
     ioc(WRITE, 13, std::mem::size_of::<*mut libc::c_void>());
-const USBDEVFS_CLAIMINTERFACE: libc::c_ulong = ioc(READ, 15, std::mem::size_of::<libc::c_uint>());
-const USBDEVFS_RELEASEINTERFACE: libc::c_ulong = ioc(READ, 16, std::mem::size_of::<libc::c_uint>());
-const USBDEVFS_IOCTL: libc::c_ulong = ioc(READ | WRITE, 18, std::mem::size_of::<UsbIoctl>());
-const USBDEVFS_DISCONNECT: libc::c_ulong = ioc(NONE, 22, 0);
-const USBDEVFS_CONNECT: libc::c_ulong = ioc(NONE, 23, 0);
+pub(crate) const USBDEVFS_CLAIMINTERFACE: libc::c_ulong = ioc(READ, 15, std::mem::size_of::<libc::c_uint>());
+pub(crate) const USBDEVFS_RELEASEINTERFACE: libc::c_ulong = ioc(READ, 16, std::mem::size_of::<libc::c_uint>());
+pub(crate) const USBDEVFS_IOCTL: libc::c_ulong = ioc(READ | WRITE, 18, std::mem::size_of::<UsbIoctl>());
+pub(crate) const USBDEVFS_DISCONNECT: libc::c_ulong = ioc(NONE, 22, 0);
+pub(crate) const USBDEVFS_CONNECT: libc::c_ulong = ioc(NONE, 23, 0);
 
 const URB_TYPE_ISO: u8 = 0;
-const URB_TYPE_BULK: u8 = 3;
+pub(crate) const URB_TYPE_BULK: u8 = 3;
 const URB_ISO_ASAP: u32 = 0x02;
 
-fn check(r: libc::c_int) -> io::Result<libc::c_int> {
+pub(crate) fn check(r: libc::c_int) -> io::Result<libc::c_int> {
     if r < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -314,7 +314,7 @@ fn ctx(step: &str, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{step}: {e}"))
 }
 
-fn read_descriptors(fd: RawFd) -> io::Result<Vec<u8>> {
+pub(crate) fn read_descriptors(fd: RawFd) -> io::Result<Vec<u8>> {
     unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];

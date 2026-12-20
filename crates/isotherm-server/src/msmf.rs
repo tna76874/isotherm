@@ -180,7 +180,9 @@ pub fn run(filter: Option<String>, shared: &Shared) {
         let err = loop {
             match unsafe { read(&cam.reader, &mut buf) } {
                 Ok(true) => match ThermalFrame::from_uvc(&buf) {
-                    Ok(frame) => counter.publish(shared, &frame),
+                    Ok(frame) => {
+                        counter.publish(shared, &frame);
+                    }
                     Err(e) => tracing::debug!("skipping frame: {e}"),
                 },
                 Ok(false) => {}

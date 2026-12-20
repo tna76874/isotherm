@@ -28,6 +28,7 @@ const parts = () => ({
     note: camera.note,
     zoom: camera.zoom,
     zoomOf: camera.zoomOf,
+    own: camera.own,
   },
   camrec: { auto: camrec.auto, stored: camrec.stored, full: camrec.full, error: camrec.error },
   voice: { active: voice.active, busy: voice.busy, error: voice.error, auto: voice.auto },

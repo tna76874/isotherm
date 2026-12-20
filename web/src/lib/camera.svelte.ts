@@ -4,8 +4,14 @@
 // is kept per screen orientation, since the camera image turns with the screen.
 // "Nachführen" repeats a small search every few seconds: the offset between the
 // two cameras depends on the distance to the object (parallax).
+//
+// A FLIR ONE brings its own visual camera: its picture comes with every
+// thermal frame (live.svelte.ts) and then lies under the thermal image instead
+// of the phone camera's, with alignments and mounting of its own ("own"
+// below). The phone camera may run on besides: its pictures are stored in
+// full resolution as a second stream (camrec.svelte.ts).
 
-import { defaultAlign, moveAlign, uvMatrix, zoomAlign, zoomToFit, type Align } from './align'
+import { defaultAlign, FLIR_ONE_FOV, moveAlign, uvMatrix, zoomAlign, zoomToFit, type Align } from './align'
 import type { AlignJob, AlignResult } from './align.worker'
 import type { CameraOverlay } from './renderer'
 import type { Frame } from './protocol'
@@ -13,6 +19,7 @@ import { orient, quarter, viewSize, type Orient } from './orient'
 import type { Gesture } from './realign'
 import { command, isClient, remotePicture } from './remote.svelte'
 import { inAndroidApp } from './save'
+import { onPicture } from './live.svelte'
 
 /** Long side of the grey image the alignment works on (its camera coordinates). */
 const GRAY_LONG = 320
@@ -93,7 +100,10 @@ export const camera = $state<{
   zoomOf: number
   /** Remote control: the phone has a camera. */
   has: boolean
+  /** The thermal camera's own picture (FLIR ONE) lies under the image. */
+  own: boolean
 }>({
+  own: false,
   has: false,
   on: false,
   status: 'off',
@@ -123,7 +133,8 @@ export function turnMount(by = 1) {
   if (command('turnMount', by)) return
   camera.mount = quarter(camera.mount + by)
   camera.mountSure = true
-  camera.aligns = {}
+  // Only the alignments of the picture in use referred to the old view.
+  camera.aligns = Object.fromEntries(Object.entries(camera.aligns).filter(([k]) => isOwnKey(k) !== camera.own))
   camera.note = ''
   saveCameraSettings()
 }
@@ -142,9 +153,64 @@ export function saveCameraSettings() {
       mountVersion: MOUNT_VERSION,
       kFactor: camera.kFactor,
       zoomOf: camera.zoomOf,
+      mounts,
     }),
   )
 }
+
+// --- the thermal camera's own picture (FLIR ONE) ------------------------------------
+
+/** Mounting per kind of picture: the FLIR ONE hangs on the phone differently. */
+const mounts: Record<'phone' | 'own', { mount: number; sure: boolean } | undefined> = saved.mounts ?? { phone: undefined, own: undefined }
+let ownCanvas: HTMLCanvasElement | null = null
+let ownTimer: ReturnType<typeof setTimeout> | undefined
+/** Prefix of the alignments of the own picture in camera.aligns. */
+const OWN = 'own:'
+const isOwnKey = (k: string) => k.startsWith(OWN)
+
+/** Key of the alignment for this screen angle and the picture in use. */
+export const alignKey = (screenAngle: number) => (camera.own ? OWN : '') + String(screenAngle)
+
+function setOwn(on: boolean) {
+  if (on === camera.own) return
+  mounts[camera.own ? 'own' : 'phone'] = { mount: camera.mount, sure: camera.mountSure }
+  camera.own = on
+  // The FLIR ONE's picture is never turned against its thermal image: the
+  // search can not tell how it hangs, only the user (↻).
+  const m = mounts[on ? 'own' : 'phone'] ?? (on ? { mount: inAndroidApp() ? 1 : 0, sure: true } : { mount: camera.mount, sure: camera.mountSure })
+  camera.mount = m.mount
+  camera.mountSure = on ? true : m.sure
+  camera.note = ''
+  saveCameraSettings()
+}
+
+/** A picture of the thermal camera's own visual camera arrived (live stream). */
+export function showOwnPicture(bitmap: ImageBitmap) {
+  // Another device shows the phone's picture (remote.svelte.ts), with its state.
+  if (isClient()) return bitmap.close()
+  ownCanvas ??= document.createElement('canvas')
+  if (ownCanvas.width !== bitmap.width || ownCanvas.height !== bitmap.height) {
+    ownCanvas.width = bitmap.width
+    ownCanvas.height = bitmap.height
+  }
+  ownCanvas.getContext('2d')!.drawImage(bitmap, 0, 0)
+  bitmap.close()
+  setOwn(true)
+  clearTimeout(ownTimer)
+  // Unplugged or another camera: back to the phone camera.
+  ownTimer = setTimeout(() => setOwn(false), 3000)
+}
+
+/** The picture under the thermal image: the camera's own, or the phone camera. */
+function source(): Source | null {
+  if (camera.own && ownCanvas) return { el: ownCanvas, w: ownCanvas.width, h: ownCanvas.height }
+  return phoneSource()
+}
+
+onPicture(showOwnPicture)
+
+/** A camera picture lies under the thermal image (own or phone camera). */
+export const pictureOn = () => camera.own || camera.status === 'on' 
 
 export const cameraSupported = () => (isClient() ? camera.has : !!navigator.mediaDevices?.getUserMedia)
 
@@ -249,7 +315,9 @@ function followZoom(value: number) {
   const r = value / camera.zoomOf
   camera.zoomOf = value
   if (Math.abs(r - 1) < 1e-4) return
-  camera.aligns = Object.fromEntries(Object.entries(camera.aligns).map(([key, st]) => [key, { ...st, align: zoomAlign(st.align, r, st.gw, st.gh) }]))
+  camera.aligns = Object.fromEntries(
+    Object.entries(camera.aligns).map(([key, st]) => [key, isOwnKey(key) ? st : { ...st, align: zoomAlign(st.align, r, st.gw, st.gh) }]),
+  )
   saveCameraSettings()
 }
 
@@ -277,8 +345,9 @@ export async function setZoom(value: number) {
 /** Zooms so that the thermal image fills the camera picture: more detail, and nothing missing at the edges. */
 export function fitZoom(frame: Frame, o: Orient, screenAngle: number) {
   if (command('fitZoom')) return
+  if (camera.own) return // the phone camera's zoom does not change that picture
   const [vw, vh] = viewSize(frame.width, frame.height, o)
-  const st = current(String(screenAngle), vw, vh)
+  const st = current(alignKey(screenAngle), vw, vh)
   if (st && camera.zoom) return setZoom(camera.zoom.value * zoomToFit(st.align, st.gw, st.gh, vw, vh))
 }
 
@@ -300,15 +369,18 @@ export function stopCamera() {
   if (camera.status !== 'error') camera.status = 'off'
 }
 
-function graySize(): [number, number] | null {
-  if (!video || !video.videoWidth) return null
-  const s = GRAY_LONG / Math.max(video.videoWidth, video.videoHeight)
-  return [Math.round(video.videoWidth * s), Math.round(video.videoHeight * s)]
+type Source = { el: HTMLCanvasElement | HTMLVideoElement; w: number; h: number }
+const phoneSource = (): Source | null => (video && video.videoWidth ? { el: video, w: video.videoWidth, h: video.videoHeight } : null)
+
+function graySize(src = source()): [number, number] | null {
+  if (!src) return null
+  const s = GRAY_LONG / Math.max(src.w, src.h)
+  return [Math.round(src.w * s), Math.round(src.h * s)]
 }
 
 /** Alignment for the current screen angle and camera image, or the starting guess. */
-function current(key: string, vw: number, vh: number): Stored | null {
-  const g = graySize()
+function current(key: string, vw: number, vh: number, src = source()): Stored | null {
+  const g = graySize(src)
   if (!g) return null
   const st = camera.aligns[key]
   // Saved for another camera size (e.g. other resolution): start over.
@@ -317,6 +389,7 @@ function current(key: string, vw: number, vh: number): Stored | null {
     const f = g[0] / st.gw
     return { ...st, gw: g[0], gh: g[1], align: { ...st.align, k: st.align.k * f, cx: st.align.cx * f, cy: st.align.cy * f } }
   }
+  if (isOwnKey(key)) return { align: defaultAlign(g[0], g[1], vw, vh, 1, FLIR_ONE_FOV), gw: g[0], gh: g[1], score: 0 }
   return { align: defaultAlign(g[0], g[1], vw, vh, (camera.kFactor ?? 1) * camera.zoomOf), gw: g[0], gh: g[1], score: 0 }
 }
 
@@ -324,20 +397,36 @@ function current(key: string, vw: number, vh: number): Stored | null {
 export function overlay(frame: Frame | null, o: Orient, screenAngle: number): CameraOverlay | null {
   if (isClient()) {
     const p = remotePicture()
-    return p && frame && camera.status === 'on' ? { video: p.image, mode: camera.mode, strength: camera.strength, A: p.A, b: p.b } : null
+    return p && frame && pictureOn() ? { video: p.image, mode: camera.mode, strength: camera.strength, A: p.A, b: p.b } : null
   }
-  if (!video || camera.status !== 'on' || !frame) return null
+  const src = source()
+  if (!src || !pictureOn() || !frame) return null
   const [vw, vh] = viewSize(frame.width, frame.height, o)
-  const st = current(String(screenAngle), vw, vh)
+  const st = current(alignKey(screenAngle), vw, vh)
   if (!st) return null
   const { A, b } = uvMatrix(st.align, st.gw, st.gh, vw, vh)
-  return { video, mode: camera.mode, strength: camera.strength, A, b }
+  return { video: src.el, mode: camera.mode, strength: camera.strength, A, b }
+}
+
+/**
+ * The phone camera while the thermal camera's own picture lies under the
+ * image: how its pictures lie under the thermal image, from its last
+ * alignment or the guess from the fields of view (rough).
+ */
+export function phoneOverlay(frame: Frame | null, o: Orient, screenAngle: number): CameraOverlay | null {
+  const src = phoneSource()
+  if (!src || camera.status !== 'on' || !frame) return null
+  const [vw, vh] = viewSize(frame.width, frame.height, o)
+  const st = current(String(screenAngle), vw, vh, src)
+  if (!st) return null
+  const { A, b } = uvMatrix(st.align, st.gw, st.gh, vw, vh)
+  return { video: src.el, mode: camera.mode, strength: camera.strength, A, b }
 }
 
 /** Alignment in use, for the measurement data. */
 export function alignInfo(screenAngle: number) {
-  const st = camera.aligns[String(screenAngle)]
-  if (!st || camera.status !== 'on') return null
+  const st = camera.aligns[alignKey(screenAngle)]
+  if (!st || !pictureOn()) return null
   const a = st.align
   return {
     // Thermal pixel size in camera image widths, rotation in degrees, centre in camera image fractions.
@@ -346,12 +435,14 @@ export function alignInfo(screenAngle: number) {
     cx: Math.round((a.cx / st.gw) * 1e4) / 1e4,
     cy: Math.round((a.cy / st.gh) * 1e4) / 1e4,
     score: Math.round(st.score * 100) / 100,
-    zoom: camera.zoom ? Math.round(camera.zoom.value * 100) / 100 : undefined,
+    zoom: camera.zoom && !camera.own ? Math.round(camera.zoom.value * 100) / 100 : undefined,
+    picture: camera.own ? 'flirone' : undefined,
   }
 }
 
 /** Remembers the scale of a trusted alignment for the next searches. */
 function learnScale(a: Align, gw: number, gh: number, vw: number, vh: number) {
+  if (camera.own) return // the phone's factor; the FLIR ONE has fixed optics
   const f = a.k / defaultAlign(gw, gh, vw, vh, camera.zoomOf).k
   if (Number.isFinite(f) && f > 0.3 && f < 5) camera.kFactor = f
 }
@@ -360,13 +451,14 @@ function learnScale(a: Align, gw: number, gh: number, vw: number, vh: number) {
 let grabCanvas: HTMLCanvasElement | null = null
 function grabGray(): { gray: Float32Array; gw: number; gh: number } | null {
   const g = graySize()
-  if (!g || !video) return null
+  const src = source()
+  if (!g || !src) return null
   const [gw, gh] = g
   grabCanvas ??= document.createElement('canvas')
   grabCanvas.width = gw
   grabCanvas.height = gh
   const ctx = grabCanvas.getContext('2d', { willReadFrequently: true })!
-  ctx.drawImage(video, 0, 0, gw, gh)
+  ctx.drawImage(src.el, 0, 0, gw, gh)
   const px = ctx.getImageData(0, 0, gw, gh).data
   const gray = new Float32Array(gw * gh)
   for (let i = 0; i < gray.length; i++) gray[i] = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2]
@@ -400,7 +492,7 @@ let lastFailed = 0
 
 /** Whether a search from scratch is due (none yet for this orientation, and not just failed). */
 export function needsAlign(screenAngle: number) {
-  return !camera.aligns[String(screenAngle)] && Date.now() - lastFailed > 8000
+  return !camera.aligns[alignKey(screenAngle)] && Date.now() - lastFailed > 8000
 }
 
 /**
@@ -414,11 +506,12 @@ export function needsAlign(screenAngle: number) {
 export async function align(frame: Frame, flip: boolean, screenTurn: number, screenAngle: number, kind: 'full' | 'track', upright: boolean) {
   if (command('align')) return
   if (camera.busy) return
-  if (kind === 'track' && camera.aligns[String(screenAngle)]?.manual) return
+  if (kind === 'track' && camera.aligns[alignKey(screenAngle)]?.manual) return
   const img = grabGray()
   if (!img) return
   const o = thermalOrient(flip, screenTurn)
-  const key = String(screenAngle)
+  const key = alignKey(screenAngle)
+  const own = camera.own
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(key, vw, vh)
   // Never tracked from a guess: the first time it is a full search.
@@ -439,12 +532,13 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
       start: st?.align,
       turns: upright && camera.mountSure ? [0] : undefined,
       // Set by hand before: that scale may be just what is wrong, search widely.
-      learned: before?.manual ? null : camera.kFactor,
+      // (The FLIR ONE's scale is only estimated: widely too.)
+      learned: before?.manual || own ? null : camera.kFactor,
       zoom,
     })
     const prev = camera.aligns[key]
     // Moved by hand, reset, turned or zoomed meanwhile: that counts, not this result.
-    if (prev !== before || camera.zoomOf !== zoom || camera.mount !== mount) return
+    if (prev !== before || camera.zoomOf !== zoom || camera.mount !== mount || camera.own !== own) return
     let found = res.found
     let accepted = false
     if (k === 'quarters' && res.quarters) {
@@ -492,7 +586,7 @@ export async function align(frame: Frame, flip: boolean, screenTurn: number, scr
 /** Manual correction: shift in camera image fractions, scale factor, rotation in degrees. */
 export function nudge(frame: Frame, o: Orient, screenAngle: number, d: { x?: number; y?: number; k?: number; rot?: number }) {
   if (command('nudge', d)) return
-  const key = String(screenAngle)
+  const key = alignKey(screenAngle)
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(key, vw, vh)
   if (!st) return
@@ -515,7 +609,7 @@ function setByHand(key: string, st: Stored, next: Align, scaled: boolean, vw: nu
 /** The camera picture was dragged, zoomed or turned right in the image. */
 export function moveCamera(frame: Frame, o: Orient, screenAngle: number, g: Gesture) {
   if (command('move', g)) return
-  const key = String(screenAngle)
+  const key = alignKey(screenAngle)
   const [vw, vh] = viewSize(frame.width, frame.height, o)
   const st = current(key, vw, vh)
   if (st) setByHand(key, st, moveAlign(st.align, g, vw, vh), (g.k ?? 1) !== 1, vw, vh)
@@ -523,7 +617,7 @@ export function moveCamera(frame: Frame, o: Orient, screenAngle: number, g: Gest
 
 export function resetAlign(screenAngle: number) {
   if (command('resetAlign')) return
-  const { [String(screenAngle)]: _, ...rest } = camera.aligns
+  const { [alignKey(screenAngle)]: _, ...rest } = camera.aligns
   camera.aligns = rest
   saveCameraSettings()
 }

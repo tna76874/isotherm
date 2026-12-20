@@ -12,7 +12,12 @@
 //!   motion.csv          every sensor reading of the device (gyroscope,
 //!                       accelerometer, pressure, light, ...), sensors.json
 //!                       says which sensors there are
-//!   camera.mjpg/.jsonl  camera picture of every frame
+//!   camera.mjpg/.jsonl  camera picture of every frame (with a FLIR ONE: its own
+//!                       visual camera, exactly the moment of the frame)
+//!   phone.mjpg/.jsonl   with a FLIR ONE: pictures of the phone camera in full
+//!                       resolution, for a closer look
+//!   flirone.isr/.jsonl  with a FLIR ONE: its counts as delivered (80×60) and
+//!                       per frame what the temperature conversion used
 //!   frames.csv          one row per frame with everything known (derive.rs)
 //!   README.md           what is in the folder, for people and agents
 //! ```
@@ -26,7 +31,9 @@ use std::thread::JoinHandle;
 
 use chrono::{Local, TimeZone};
 use isotherm_core::record::Writer;
-use isotherm_core::{ThermalFrame, HEIGHT, WIDTH};
+use isotherm_core::ThermalFrame;
+#[cfg(test)]
+use isotherm_core::{HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
 
 use crate::archive::size_field;
@@ -38,6 +45,46 @@ pub struct Camera {
     pub device: Option<String>,
     pub card: Option<String>,
     pub bus: Option<String>,
+    /// How the stored temperatures were computed, when the camera does not
+    /// give temperatures itself (FLIR ONE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radiometry: Option<String>,
+}
+
+/// The two kinds of pictures a measurement can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PicStream {
+    /// Lies under the thermal image (camera.mjpg): the phone camera, or the
+    /// FLIR ONE's own visual camera.
+    Camera,
+    /// With a FLIR ONE: the phone camera besides, in full resolution (phone.mjpg).
+    Phone,
+}
+
+impl PicStream {
+    pub fn files(self) -> (&'static str, &'static str) {
+        match self {
+            PicStream::Camera => ("camera.mjpg", "camera.jsonl"),
+            PicStream::Phone => ("phone.mjpg", "phone.jsonl"),
+        }
+    }
+}
+
+/// How the camera's own picture lies under the thermal image (set by the live view).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PictureView {
+    pub a: [f32; 4],
+    pub b: [f32; 2],
+    pub mode: String,
+    pub strength: f32,
+}
+
+impl Default for PictureView {
+    /// FLIR ONE before it was aligned: the thermal image in the middle of the
+    /// wider visual picture. (The live view aligns it and sends the result.)
+    fn default() -> Self {
+        Self { a: [0.8, 0.0, 0.0, 0.8], b: [0.1, 0.1], mode: "blend".into(), strength: 0.4 }
+    }
 }
 
 /// A project a measurement belongs to. The name goes along, so that another
@@ -159,6 +206,8 @@ pub struct Counters {
 
 enum Job {
     Frame(ThermalFrame, u32, u64),
+    /// FLIR ONE counts as delivered, to flirone.isr.
+    Counts(ThermalFrame, u32, u64),
 }
 
 /// A running recording. Frames go to a writer thread so a slow disk never
@@ -176,8 +225,15 @@ pub struct Recorder {
     recent: std::collections::VecDeque<(u32, u64)>,
     /// All frames recorded, to give each one a camera picture in the end.
     recorded: Vec<(u32, u64)>,
-    /// camera.mjpg (pictures one after another) and camera.jsonl (index).
+    /// camera.mjpg (pictures one after another) and camera.jsonl (index);
+    /// the same for phone.* (PicStream::Phone).
     camera: Option<(fs::File, fs::File, u64)>,
+    phone: Option<(fs::File, fs::File, u64)>,
+    /// Phone pictures can only be stored for frames still in `recent`; they
+    /// come later than the camera's. Its own list of the frames.
+    phone_recent: std::collections::VecDeque<(u32, u64)>,
+    /// flirone.jsonl.
+    flir_log: Option<BufWriter<fs::File>>,
 }
 
 /// Where a camera picture lies in camera.mjpg, and how it lies under the
@@ -270,12 +326,14 @@ pub fn sessions_dir(data: &Path) -> PathBuf {
 }
 
 impl Recorder {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         data: &Path,
         name: &str,
         notes: &str,
         every: u32,
         camera: Camera,
+        (width, height): (usize, usize),
         now_ms: u64,
         flatfield: Option<(&[u8], u32)>,
     ) -> io::Result<Self> {
@@ -292,7 +350,9 @@ impl Recorder {
         fs::create_dir_all(&dir)?;
 
         let file = File::create(dir.join("frames.isr"))?;
-        let mut writer = Writer::new(BufWriter::with_capacity(1 << 20, file), WIDTH, HEIGHT)?;
+        let mut writer = Writer::new(BufWriter::with_capacity(1 << 20, file), width, height)?;
+        let counts_path = dir.join("flirone.isr");
+        let mut counts: Option<Writer<BufWriter<File>>> = None;
         File::create(dir.join("markers.jsonl"))?;
 
         let meta = SessionMeta {
@@ -309,8 +369,8 @@ impl Recorder {
             ended: None,
             ended_ms: None,
             camera,
-            width: WIDTH,
-            height: HEIGHT,
+            width,
+            height,
             raw_to_celsius: "raw / 64 - 273.15".into(),
             record_every: every.max(1),
             frames: 0,
@@ -331,7 +391,21 @@ impl Recorder {
             .spawn(move || {
                 let mut since_flush = 0;
                 for job in rx {
-                    let Job::Frame(frame, seq, time_ms) = job;
+                    let (frame, seq, time_ms) = match job {
+                        Job::Frame(f, s, t) => (f, s, t),
+                        Job::Counts(f, s, t) => {
+                            let res = match &mut counts {
+                                Some(w) => w.write(&f, s, t),
+                                None => File::create(&counts_path)
+                                    .and_then(|file| Writer::new(BufWriter::with_capacity(1 << 18, file), f.width, f.height))
+                                    .and_then(|mut w| w.write(&f, s, t).map(|_| counts = Some(w))),
+                            };
+                            if let Err(e) = res {
+                                tracing::warn!("flirone.isr: {e}");
+                            }
+                            continue;
+                        }
+                    };
                     let res = writer.write(&frame, seq, time_ms).and_then(|_| {
                         since_flush += 1;
                         if since_flush >= 25 {
@@ -353,6 +427,9 @@ impl Recorder {
                 if let Err(e) = writer.flush() {
                     c.lock().unwrap().error = Some(e.to_string());
                 }
+                if let Some(Err(e)) = counts.as_mut().map(|w| w.flush()) {
+                    tracing::warn!("flirone.isr: {e}");
+                }
             })?;
 
         let mut rec = Self {
@@ -365,6 +442,9 @@ impl Recorder {
             recent: Default::default(),
             recorded: Vec::new(),
             camera: None,
+            phone: None,
+            phone_recent: Default::default(),
+            flir_log: None,
             seen: 0,
         };
         if let Some((bytes, seq)) = flatfield {
@@ -384,6 +464,10 @@ impl Recorder {
             self.recent.pop_front();
         }
         self.recent.push_back((seq, time_ms));
+        if self.phone_recent.len() >= 512 {
+            self.phone_recent.pop_front();
+        }
+        self.phone_recent.push_back((seq, time_ms));
         self.recorded.push((seq, time_ms));
         if let Some(tx) = &self.tx {
             match tx.try_send(Job::Frame(frame.clone(), seq, time_ms)) {
@@ -411,12 +495,17 @@ impl Recorder {
         self.write_meta()
     }
 
-    /// Gives every recorded frame an entry in camera.jsonl.
-    fn finish_camera(&mut self) -> io::Result<()> {
-        if self.camera.take().is_none() {
+    /// Gives every recorded frame an entry in camera.jsonl (phone.jsonl).
+    fn finish_camera(&mut self, stream: PicStream) -> io::Result<()> {
+        let open = match stream {
+            PicStream::Camera => self.camera.take(),
+            PicStream::Phone => self.phone.take(),
+        };
+        if open.is_none() {
             return Ok(());
         }
-        let path = self.dir.join("camera.jsonl");
+        let index = stream.files().1;
+        let path = self.dir.join(index);
         let mut pics: Vec<CameraPic> =
             fs::read_to_string(&path)?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         pics.sort_by_key(|p| (p.time_ms, p.seq));
@@ -425,7 +514,7 @@ impl Recorder {
             serde_json::to_writer(&mut text, &p).map_err(io::Error::other)?;
             text.push(b'\n');
         }
-        let tmp = self.dir.join("camera.jsonl.tmp");
+        let tmp = self.dir.join(format!("{index}.tmp"));
         fs::write(&tmp, text)?;
         fs::rename(tmp, path)
     }
@@ -458,19 +547,33 @@ impl Recorder {
 
     /// Stores the camera picture taken with frame `seq`. Ok(None): that frame
     /// is not in the recording (only every n-th is, or it is too old).
-    pub fn add_camera(&mut self, jpeg: &[u8], mut pic: CameraPic) -> io::Result<Option<CameraPic>> {
-        let Some(&(_, time)) = self.recent.iter().find(|(s, _)| *s == pic.seq) else {
+    pub fn add_camera(&mut self, jpeg: &[u8], pic: CameraPic) -> io::Result<Option<CameraPic>> {
+        self.add_picture(PicStream::Camera, jpeg, pic)
+    }
+
+    /// Stores a picture of `stream` taken with frame `seq`, see add_camera.
+    pub fn add_picture(&mut self, stream: PicStream, jpeg: &[u8], mut pic: CameraPic) -> io::Result<Option<CameraPic>> {
+        let recent = match stream {
+            PicStream::Camera => &mut self.recent,
+            PicStream::Phone => &mut self.phone_recent,
+        };
+        let Some(&(_, time)) = recent.iter().find(|(s, _)| *s == pic.seq) else {
             return Ok(None);
         };
-        if self.camera.is_none() {
-            let data = OpenOptions::new().create(true).append(true).open(self.dir.join("camera.mjpg"))?;
-            let index = OpenOptions::new().create(true).append(true).open(self.dir.join("camera.jsonl"))?;
-            let len = data.metadata()?.len();
-            self.camera = Some((data, index, len));
-        }
-        let (data, index, end) = self.camera.as_mut().unwrap();
         // One picture per frame: a second one for the same frame is ignored.
-        self.recent.retain(|(s, _)| *s != pic.seq);
+        recent.retain(|(s, _)| *s != pic.seq);
+        let slot = match stream {
+            PicStream::Camera => &mut self.camera,
+            PicStream::Phone => &mut self.phone,
+        };
+        if slot.is_none() {
+            let (mjpg, jsonl) = stream.files();
+            let data = OpenOptions::new().create(true).append(true).open(self.dir.join(mjpg))?;
+            let index = OpenOptions::new().create(true).append(true).open(self.dir.join(jsonl))?;
+            let len = data.metadata()?.len();
+            *slot = Some((data, index, len));
+        }
+        let (data, index, end) = slot.as_mut().unwrap();
         pic.time_ms = time;
         pic.off = *end;
         pic.len = jpeg.len() as u64;
@@ -478,6 +581,41 @@ impl Recorder {
         *end += pic.len;
         writeln!(index, "{}", serde_json::to_string(&pic).map_err(io::Error::other)?)?;
         Ok(Some(pic))
+    }
+
+    /// A FLIR ONE frame that was just pushed: its own picture into
+    /// camera.mjpg, the counts as delivered into flirone.isr and what the
+    /// conversion used into flirone.jsonl. Only for recorded frames.
+    pub fn add_flir(&mut self, seq: u32, f: &isotherm_core::flirone::Frame, conv: &isotherm_core::flirone::Conversion, view: Option<&PictureView>) {
+        let Some(&(_, time_ms)) = self.recent.iter().find(|(s, _)| *s == seq) else {
+            return;
+        };
+        if let Some(tx) = &self.tx {
+            // Lost with a full queue, like frames.
+            let _ = tx.try_send(Job::Counts(f.counts_frame(), seq, time_ms));
+        }
+        if self.flir_log.is_none() {
+            match OpenOptions::new().create(true).append(true).open(self.dir.join("flirone.jsonl")) {
+                Ok(file) => self.flir_log = Some(BufWriter::new(file)),
+                Err(e) => tracing::warn!("flirone.jsonl: {e}"),
+            }
+        }
+        if let Some(w) = &mut self.flir_log {
+            let mut line = serde_json::to_value(conv).unwrap_or_default();
+            line["seq"] = seq.into();
+            line["time_ms"] = time_ms.into();
+            line["ffc_state"] = f.status.ffc_state.clone().into();
+            let _ = writeln!(w, "{line}");
+        }
+        if f.jpeg.is_empty() {
+            return;
+        }
+        let v = view.cloned().unwrap_or_default();
+        let (width, height) = isotherm_core::flirone::jpeg_size(&f.jpeg).unwrap_or((0, 0));
+        let pic = CameraPic { seq, time_ms, off: 0, len: 0, width, height, a: v.a, b: v.b, mode: v.mode, strength: v.strength, dt_ms: 0 };
+        if let Err(e) = self.add_picture(PicStream::Camera, &f.jpeg, pic) {
+            tracing::warn!("FLIR ONE picture: {e}");
+        }
     }
 
     /// Appends sensor readings (motion.csv rows) sent by the page.
@@ -527,8 +665,13 @@ impl Recorder {
             let _ = h.join();
         }
         // The pictures themselves are safe already; the recording still ends.
-        if let Err(e) = self.finish_camera() {
-            tracing::error!("could not complete camera.jsonl: {e}");
+        for stream in [PicStream::Camera, PicStream::Phone] {
+            if let Err(e) = self.finish_camera(stream) {
+                tracing::error!("could not complete {}: {e}", stream.files().1);
+            }
+        }
+        if let Some(Err(e)) = self.flir_log.take().map(|mut w| w.flush()) {
+            tracing::warn!("flirone.jsonl: {e}");
         }
         self.meta.ended_ms = Some(now_ms);
         self.meta.ended = Some(local_time(now_ms));
@@ -648,12 +791,12 @@ pub fn append_marker(dir: &Path, m: &Marker) -> io::Result<()> {
 /// with its index `camera.jsonl`). Anything else is refused.
 pub fn media_mime(name: &str) -> Option<&'static str> {
     match name {
-        "camera.jsonl" | "camera.orig.jsonl" | "sensors.jsonl" => return Some("application/x-ndjson"),
+        "camera.jsonl" | "camera.orig.jsonl" | "sensors.jsonl" | "phone.jsonl" | "flirone.jsonl" => return Some("application/x-ndjson"),
         "transcript.json" | "ocr.json" | "sensors.json" => return Some("application/json"),
         "frames.csv" | "motion.csv" => return Some("text/csv; charset=utf-8"),
         "README.md" => return Some("text/markdown; charset=utf-8"),
         // Read in pieces (Range), one JPEG each.
-        "camera.mjpg" => return Some("application/octet-stream"),
+        "camera.mjpg" | "phone.mjpg" => return Some("application/octet-stream"),
         _ => {}
     }
     if name.contains(['/', '\\', '\0']) || name.contains("..") {
@@ -890,7 +1033,7 @@ mod tests {
     fn every_frame_gets_a_camera_picture() {
         let data = std::env::temp_dir().join(format!("isotherm-campics-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data);
-        let mut rec = Recorder::start(&data, "", "", 2, Camera::default(), 1_000_000, None).unwrap();
+        let mut rec = Recorder::start(&data, "", "", 2, Camera::default(), (WIDTH, HEIGHT), 1_000_000, None).unwrap();
         let frame = ThermalFrame { width: WIDTH, height: HEIGHT, raw: vec![19000; WIDTH * HEIGHT] };
         // Every 2nd of 25 fps; the camera goes off after 4 s.
         for i in 0..200u32 {

@@ -170,6 +170,7 @@ impl Stats {
 /// | 24     | w*h*2| raw values, row-major `u16`        |
 pub mod analysis;
 pub mod flatfield;
+pub mod flirone;
 pub mod record;
 pub mod track;
 

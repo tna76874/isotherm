@@ -113,7 +113,7 @@ mod tests {
         let data = std::env::temp_dir().join(format!("isotherm-storage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let s = Shared::new(data.clone());
-        let mut rec = session::Recorder::start(&data, "x", "", 1, Default::default(), now_ms() - 10_000, None).unwrap();
+        let mut rec = session::Recorder::start(&data, "x", "", 1, Default::default(), (isotherm_core::WIDTH, isotherm_core::HEIGHT), now_ms() - 10_000, None).unwrap();
         for i in 0..50 {
             rec.push(&synth::frame(i as f32), i, now_ms());
         }

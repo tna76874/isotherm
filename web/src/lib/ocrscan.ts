@@ -8,7 +8,10 @@ export interface OcrLine {
   time_ms: number
   text: string
   conf: number
+  /** Where in the picture, 0..1. */
   box: [number, number, number, number]
+  /** "phone": read in phone.mjpg (phone camera besides a FLIR ONE); else camera.mjpg. */
+  source?: 'phone'
 }
 export interface OcrText {
   text: string

@@ -2,3 +2,5 @@
 # V4L2 (/dev/videoN) and direct USB (isotherm --usb).
 SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="5830", TAG+="uaccess", MODE="0664", GROUP="plugdev"
 SUBSYSTEM=="video4linux", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="5830", TAG+="uaccess"
+# FLIR ONE (09cb:1996): no video device, read directly over USB.
+SUBSYSTEM=="usb", ATTR{idVendor}=="09cb", ATTR{idProduct}=="1996", TAG+="uaccess", MODE="0664", GROUP="plugdev"

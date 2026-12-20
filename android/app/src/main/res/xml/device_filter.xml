@@ -2,4 +2,6 @@
 <resources>
     <!-- 256x192 UVC thermal cameras: 0bda:5830 -->
     <usb-device vendor-id="3034" product-id="22576" />
+    <!-- FLIR ONE (Gen 3): 09cb:1996 -->
+    <usb-device vendor-id="2507" product-id="6550" />
 </resources>

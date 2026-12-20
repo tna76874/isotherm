@@ -71,6 +71,32 @@ export function orient<T extends Uint16Array | Float32Array>(src: T, w: number, 
   return out
 }
 
+/** Grid of the games: 64×48 cells (48×64 on its side), whatever the sensor. */
+export const GAME_W = 256
+export const GAME_H = 192
+
+/**
+ * Brings a frame of a smaller sensor (FLIR One: 80×60) to 256×192 by bilinear
+ * interpolation, so that the play field, buttons and games stay the same.
+ */
+export function toGameSize(f: Frame): Frame {
+  if (f.width === GAME_W && f.height === GAME_H) return f
+  const raw = new Uint16Array(GAME_W * GAME_H)
+  const sx = f.width / GAME_W, sy = f.height / GAME_H
+  for (let y = 0; y < GAME_H; y++) {
+    const fy = Math.min(f.height - 1, Math.max(0, (y + 0.5) * sy - 0.5))
+    const y0 = Math.floor(fy), y1 = Math.min(f.height - 1, y0 + 1), wy = fy - y0
+    for (let x = 0; x < GAME_W; x++) {
+      const fx = Math.min(f.width - 1, Math.max(0, (x + 0.5) * sx - 0.5))
+      const x0 = Math.floor(fx), x1 = Math.min(f.width - 1, x0 + 1), wx = fx - x0
+      const a = f.raw[y0 * f.width + x0] * (1 - wx) + f.raw[y0 * f.width + x1] * wx
+      const b = f.raw[y1 * f.width + x0] * (1 - wx) + f.raw[y1 * f.width + x1] * wx
+      raw[y * GAME_W + x] = Math.round(a * (1 - wy) + b * wy)
+    }
+  }
+  return { ...f, width: GAME_W, height: GAME_H, raw }
+}
+
 export function orientFrame(f: Frame, mirror: boolean, turn: Turn): Frame {
   const [width, height] = turn % 2 ? [f.height, f.width] : [f.width, f.height]
   return { ...f, width, height, raw: orient(f.raw, f.width, f.height, mirror, turn) }
@@ -140,7 +166,7 @@ export class Analyzer {
 
   analyze(f: Frame, zones: Zone[], s: VisionSettings, learn: boolean): Vision {
     this.follow(s.mirror, s.turn)
-    const frame = orientFrame(f, s.mirror, s.turn)
+    const frame = orientFrame(toGameSize(f), s.mirror, s.turn)
     const temp = this.grid(frame)
     const n = temp.length
 

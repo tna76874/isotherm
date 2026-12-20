@@ -88,7 +88,7 @@ export async function switchRemote(on: boolean) {
 interface Host {
   state: () => Live
   run: (name: string, args: unknown[]) => void
-  picture: () => { video: HTMLVideoElement; A: number[]; b: number[] } | null
+  picture: () => { video: HTMLVideoElement | HTMLCanvasElement; A: number[]; b: number[] } | null
 }
 let host: Host | null = null
 let queue: [string, unknown[]][] = []
@@ -174,8 +174,8 @@ function disconnectHost() {
 
 let canvas: HTMLCanvasElement | null = null
 /** [length of the header, u32][header: A, b as JSON][JPEG] */
-async function encode(p: { video: HTMLVideoElement; A: number[]; b: number[] }): Promise<Blob | null> {
-  const { videoWidth: w, videoHeight: h } = p.video
+async function encode(p: { video: HTMLVideoElement | HTMLCanvasElement; A: number[]; b: number[] }): Promise<Blob | null> {
+  const [w, h] = p.video instanceof HTMLVideoElement ? [p.video.videoWidth, p.video.videoHeight] : [p.video.width, p.video.height]
   if (!w) return null
   const s = Math.min(1, PICTURE_LONG / Math.max(w, h))
   canvas ??= document.createElement('canvas')

@@ -77,35 +77,59 @@
   let cooldown = 0
   const HOLD = 1.3
 
-  /** Buttons in two columns along the left and right edge, upper part of the image. */
-  function column(items: Omit<HotButton, 'x0' | 'y0' | 'x1' | 'y1'>[], side: 'left' | 'right'): HotButton[] {
-    const w = 13, h = 8, gap = 1.5
+  /**
+   * Buttons in a row along the top edge of the image, where a raised hand
+   * reaches them and a body standing in the picture does not. Narrow images
+   * (camera on its side) get several rows, still at the top.
+   */
+  function row(items: Omit<HotButton, 'x0' | 'y0' | 'x1' | 'y1'>[]): HotButton[] {
+    const gap = 1.5, h = 8
+    const perRow = Math.min(items.length, GW >= 60 ? 6 : 3)
+    const w = Math.min(14, (GW - 1 - gap * (perRow - 1)) / perRow)
+    const rows = Math.ceil(items.length / perRow)
     return items.map((b, i) => {
-      const x0 = side === 'left' ? 0.5 : GW - w - 0.5
-      const y0 = 1 + i * (h + gap)
+      const r = Math.floor(i / perRow)
+      const inRow = r < rows - 1 ? perRow : items.length - r * perRow
+      // Each row centred; few buttons (result, end) go to the corners instead.
+      const spread = inRow <= 2 && perRow > 2
+      const left = spread ? 0.5 : (GW - (inRow * w + (inRow - 1) * gap)) / 2
+      const k = i - r * perRow
+      // Spread: one button in the right corner, two in both corners.
+      const x0 = spread ? (inRow === 2 && k === 0 ? 0.5 : GW - w - 0.5) : left + k * (w + gap)
+      const y0 = 1 + r * (h + gap)
       return { ...b, x0, y0, x1: x0 + w, y1: y0 + h }
     })
   }
 
+  /** Covered buttons right now; more than one: none of them counts. */
+  let blocked = $state(false)
+
   function updateButtons(v: Vision, dt: number) {
     cooldown = Math.max(0, cooldown - dt)
-    const next: Record<string, number> = {}
-    for (const b of buttons) {
+    const covered = buttons.filter((b) => {
       let hit = 0, n = 0
       for (let y = Math.floor(b.y0); y < Math.ceil(b.y1); y++)
         for (let x = Math.floor(b.x0); x < Math.ceil(b.x1); x++) {
           n++
-          hit += v.mask[y * v.gw + x]
+          hit += v.mask[y * v.gw + x] ?? 0
         }
-      const covered = hit / n > 0.18
-      const c = (charge[b.id] ?? 0) + (covered && cooldown === 0 ? dt : -dt * 2)
+      return hit / n > 0.18
+    })
+    // Two buttons at once (two hands, two children): wait until only one is
+    // held, so that a game never starts by accident.
+    blocked = covered.length > 1
+    const active = covered.length === 1 && cooldown === 0 ? covered[0] : null
+    const next: Record<string, number> = {}
+    for (const b of buttons) {
+      const c = (charge[b.id] ?? 0) + (b === active ? dt : -dt * 2)
       next[b.id] = Math.max(0, c)
-      if (c >= HOLD) {
-        next[b.id] = 0
+      if (b === active && c >= HOLD) {
         cooldown = 1.5
         sound.bonus()
+        charge = {}
+        blocked = false
         b.action()
-        return void (charge = {})
+        return
       }
     }
     charge = next
@@ -161,33 +185,23 @@
 
   function menuButtons(): HotButton[] {
     const g = ALL_GAMES.map((f) => f())
-    return [
-      ...column(
-        [
-          { id: 'show', icon: '🎉', label: 'Große Show', sub: 'alle 5 Spiele', color: '#ff2d6f', action: () => startShow(ALL_GAMES) },
-          { id: g[0].id, icon: '❄️', label: 'Schneeflocken', color: '#3fb8ff', action: () => startShow([ALL_GAMES[0]]) },
-          { id: g[1].id, icon: '🤸', label: 'Figuren', color: '#8b5cf6', action: () => startShow([ALL_GAMES[1]]) },
-        ],
-        'left',
-      ),
-      ...column(
-        [
-          { id: g[2].id, icon: '💃', label: 'Stopptanz', color: '#22c55e', action: () => startShow([ALL_GAMES[2]]) },
-          { id: g[3].id, icon: '🦒', label: 'Riesig & Winzig', color: '#f59e0b', action: () => startShow([ALL_GAMES[3]]) },
-          { id: g[4].id, icon: '🔥', label: 'Heiße Hände', color: '#ff5a1f', action: () => startShow([ALL_GAMES[4]]) },
-        ],
-        'right',
-      ),
-    ]
+    return row([
+      { id: 'show', icon: '🎉', label: 'Große Show', sub: 'alle 5 Spiele', color: '#ff2d6f', action: () => startShow(ALL_GAMES) },
+      { id: g[0].id, icon: '❄️', label: 'Schnee\u00ADflocken', color: '#3fb8ff', action: () => startShow([ALL_GAMES[0]]) },
+      { id: g[1].id, icon: '🤸', label: 'Figuren', color: '#8b5cf6', action: () => startShow([ALL_GAMES[1]]) },
+      { id: g[2].id, icon: '💃', label: 'Stopptanz', color: '#22c55e', action: () => startShow([ALL_GAMES[2]]) },
+      { id: g[3].id, icon: '🦒', label: 'Riesig & Winzig', color: '#f59e0b', action: () => startShow([ALL_GAMES[3]]) },
+      { id: g[4].id, icon: '🔥', label: 'Heiße Hände', color: '#ff5a1f', action: () => startShow([ALL_GAMES[4]]) },
+    ])
   }
   function resultButtons(): HotButton[] {
-    return column([{ id: 'next', icon: '▶️', label: 'Weiter', color: '#22c55e', action: () => nextGame() }], 'right')
+    return row([{ id: 'next', icon: '▶️', label: 'Weiter', color: '#22c55e', action: () => nextGame() }])
   }
   function finalButtons(): HotButton[] {
-    return [
-      ...column([{ id: 'again', icon: '🔁', label: 'Nochmal!', color: '#ff2d6f', action: () => startShow(lastShow) }], 'left'),
-      ...column([{ id: 'menu', icon: '🏠', label: 'Menü', color: '#3fb8ff', action: () => setPhase('menu') }], 'right'),
-    ]
+    return row([
+      { id: 'again', icon: '🔁', label: 'Nochmal!', color: '#ff2d6f', action: () => startShow(lastShow) },
+      { id: 'menu', icon: '🏠', label: 'Menü', color: '#3fb8ff', action: () => setPhase('menu') },
+    ])
   }
 
   let lastShow: (() => MiniGame)[] = ALL_GAMES
@@ -516,6 +530,10 @@
     </div>
   {/each}
 
+  {#if blocked}
+    <div class="onlyone" style="left:{img.x + img.w / 2}px;top:{img.y + (Math.max(0, ...buttons.map((b) => b.y1)) + 1.5) * img.cell}px">Nur <b>einen</b> Knopf halten ✋</div>
+  {/if}
+
   <!-- Score bar -->
   {#if phase === 'intro' || phase === 'countdown' || phase === 'play' || phase === 'result'}
     <div class="scores">
@@ -676,6 +694,18 @@
   .hot.charging {
     transform: scale(1.08);
     border-color: #fff;
+  }
+  .onlyone {
+    position: absolute;
+    transform: translateX(-50%);
+    padding: 0.4em 1em;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.7);
+    color: #fff;
+    font-weight: 800;
+    font-size: clamp(16px, calc(var(--cell) * 1.3), 34px);
+    white-space: nowrap;
+    pointer-events: none;
   }
   .hot .icon {
     display: block;

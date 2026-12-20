@@ -117,7 +117,7 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
 
 export interface CameraOverlay {
   /** Live camera, or a stored picture (analysis). */
-  video: HTMLVideoElement | ImageBitmap
+  video: HTMLVideoElement | ImageBitmap | HTMLCanvasElement
   mode: 'blend' | 'edges'
   /** 0..1 */
   strength: number

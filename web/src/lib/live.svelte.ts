@@ -1,7 +1,7 @@
 // The live WebSocket stream, opened while a view that shows it is mounted.
 
 import type { Spread } from './colorrange'
-import { parseFrame, stats as frameStats, fromC, type Frame, type Stats } from './protocol'
+import { parseFrame, parsePicture, stats as frameStats, fromC, type Frame, type Stats } from './protocol'
 
 const MIN_SPAN = 64 // 1 K
 
@@ -25,6 +25,27 @@ export function onFrame(l: Listener): () => void {
   return () => listeners.delete(l)
 }
 
+type PictureListener = (picture: ImageBitmap, seq: number) => void
+let pictureListener: PictureListener | null = null
+let decoding = false
+/**
+ * Receives the pictures of a camera with its own visual camera (FLIR ONE),
+ * decoded. Only one; while one is decoded, newer ones are dropped.
+ */
+export function onPicture(l: PictureListener | null) {
+  pictureListener = l
+}
+
+function picture(buf: ArrayBuffer) {
+  const p = parsePicture(buf)
+  if (!p || !pictureListener || decoding) return
+  decoding = true
+  createImageBitmap(new Blob([p.jpeg as BlobPart], { type: 'image/jpeg' }))
+    .then((b) => (pictureListener ? pictureListener(b, p.seq) : b.close()))
+    .catch(() => {})
+    .finally(() => (decoding = false))
+}
+
 let socket: WebSocket | null = null
 let users = 0
 let retry: ReturnType<typeof setTimeout> | undefined
@@ -41,7 +62,7 @@ function connect() {
   ws.onopen = () => (live.ws = 'open')
   ws.onmessage = (ev) => {
     const f = parseFrame(ev.data as ArrayBuffer)
-    if (!f) return
+    if (!f) return picture(ev.data as ArrayBuffer)
     const s = frameStats(f)
     let a = s.p1, b = s.p99
     if (b - a < MIN_SPAN) {

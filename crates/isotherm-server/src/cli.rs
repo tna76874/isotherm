@@ -39,7 +39,8 @@ struct SourceArgs {
     #[arg(long, conflicts_with_all = ["device", "replay"])]
     demo: bool,
 
-    /// Replay a session directory, or a raw UVC dump file (v4l2-ctl --stream-to), in a loop.
+    /// Replay a session directory, a raw UVC dump file (v4l2-ctl --stream-to) or a
+    /// FLIR ONE dump (bulk data of endpoint 0x85), in a loop.
     #[arg(long, conflicts_with = "device")]
     replay: Option<PathBuf>,
 

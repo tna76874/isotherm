@@ -22,6 +22,21 @@ export function parseFrame(buf: ArrayBuffer): Frame | null {
   return { width, height, seq, timeMs, raw: new Uint16Array(buf, 24, width * height) }
 }
 
+/** Picture of the thermal camera's own visual camera (FLIR ONE), sent after its frame. */
+export interface Picture {
+  seq: number
+  timeMs: number
+  jpeg: Uint8Array
+}
+
+/** `ISJ1`, u32 seq, u64 time (ms), JPEG; see capture::picture_packet. */
+export function parsePicture(buf: ArrayBuffer): Picture | null {
+  if (buf.byteLength < 18) return null
+  const dv = new DataView(buf)
+  if (dv.getUint32(0, false) !== 0x49534a31) return null // "ISJ1"
+  return { seq: dv.getUint32(4, true), timeMs: Number(dv.getBigUint64(8, true)), jpeg: new Uint8Array(buf, 16) }
+}
+
 export const toC = (raw: number) => raw / RAW_PER_KELVIN - 273.15
 export const fromC = (c: number) => Math.round((c + 273.15) * RAW_PER_KELVIN)
 

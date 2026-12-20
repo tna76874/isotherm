@@ -20,6 +20,8 @@ pub mod ui;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod uvc;
 #[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod flirone;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod v4l2;
 #[cfg(windows)]
 mod msmf;

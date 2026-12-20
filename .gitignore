@@ -2,6 +2,7 @@ target/
 web/node_modules/
 web/dist/
 data/
+!crates/*/tests/data/
 *.yuyv
 dist/
 android/.gradle/
@@ -18,3 +19,5 @@ flatpak-repo/
 *.flatpak
 batch/node_modules/
 isotherm-werkzeug/
+# Original recordings (private): only synthetic test data goes into the repo.
+private-testdaten/

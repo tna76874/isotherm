@@ -45,6 +45,7 @@ pub fn routes() -> Router<Shared> {
                 .layer(axum::extract::DefaultBodyLimit::max(256 << 20)),
         )
         .route("/api/session/orientation", post(set_orientation))
+        .route("/api/camera/view", post(set_picture_view))
         .route("/api/session/motion", post(add_motion))
         .route("/api/session/motion-info", post(set_motion_info))
         .route(
@@ -95,6 +96,16 @@ async fn diagnostics() -> Json<serde_json::Value> {
     }))
 }
 
+/// Size of the camera's thermal image (the 256×192 cameras until a frame came).
+fn frame_size(s: &Shared) -> (usize, usize) {
+    let st = s.status.lock().unwrap();
+    if st.width > 0 && st.height > 0 {
+        (st.width, st.height)
+    } else {
+        (WIDTH, HEIGHT)
+    }
+}
+
 async fn status(State(s): State<Shared>) -> Json<serde_json::Value> {
     let camera = s.status.lock().unwrap().clone();
     let mut p = s.pipeline.lock().unwrap();
@@ -126,9 +137,10 @@ async fn calibrate(State(s): State<Shared>, Json(req): Json<CalibrateReq>) -> Re
     if !s.status.lock().unwrap().connected {
         return err(StatusCode::CONFLICT, "no camera");
     }
+    let (w, h) = frame_size(&s);
     let rx = match s.pipeline.lock().unwrap().start_calibration(
-        WIDTH,
-        HEIGHT,
+        w,
+        h,
         req.frames.unwrap_or(100),
         req.radius.unwrap_or(6),
     ) {
@@ -236,6 +248,7 @@ async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Re
     if disk_space(&s.data_dir).is_some_and(|(free, total)| free < reserve(total) * 6 / 5) {
         return err(StatusCode::INSUFFICIENT_STORAGE, "Der Speicher ist fast voll. Bitte erst Platz schaffen, z. B. alte Messungen löschen.");
     }
+    let size = frame_size(&s);
     let mut p = s.pipeline.lock().unwrap();
     if p.recorder.is_some() {
         return err(StatusCode::CONFLICT, "a session is already recording");
@@ -243,7 +256,7 @@ async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Re
     let ff = p
         .flatfield
         .as_ref()
-        .filter(|_| p.correction_enabled)
+        .filter(|f| p.correction_enabled && (f.width, f.height) == size)
         .map(|f| f.to_bytes());
     let from = p.last_seq.wrapping_add(1);
     match Recorder::start(
@@ -252,6 +265,7 @@ async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Re
         &req.notes,
         req.every.unwrap_or(1),
         camera,
+        size,
         now_ms(),
         ff.as_deref().map(|b| (b, from)),
     ) {
@@ -456,6 +470,25 @@ struct CameraReq {
     mode: String,
     #[serde(default)]
     strength: f32,
+    /// "phone": a picture of the phone camera besides the camera's own
+    /// (FLIR ONE), stored in phone.mjpg; otherwise camera.mjpg.
+    #[serde(default)]
+    stream: String,
+}
+
+/// How the camera's own picture (FLIR ONE) lies under the thermal image,
+/// sent by the live view whenever it changes; goes with every stored picture.
+async fn set_picture_view(State(s): State<Shared>, Json(v): Json<session::PictureView>) -> Response {
+    if v.a.iter().chain(&v.b).any(|x| !x.is_finite()) {
+        return err(StatusCode::BAD_REQUEST, "a and b must be numbers");
+    }
+    let v = session::PictureView {
+        mode: if v.mode == "edges" { "edges".into() } else { "blend".into() },
+        strength: v.strength.clamp(0.0, 1.0),
+        ..v
+    };
+    s.pipeline.lock().unwrap().picture_view = Some(v);
+    Json(json!({ "ok": true })).into_response()
 }
 
 /// Camera picture (JPEG, full size) taken together with thermal frame `seq`
@@ -486,7 +519,8 @@ async fn add_camera(
     let Some(rec) = p.recorder.as_mut() else {
         return err(StatusCode::CONFLICT, "not recording");
     };
-    match rec.add_camera(&body, pic) {
+    let stream = if q.stream == "phone" { session::PicStream::Phone } else { session::PicStream::Camera };
+    match rec.add_picture(stream, &body, pic) {
         Ok(stored) => Json(json!({ "stored": stored.is_some() })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

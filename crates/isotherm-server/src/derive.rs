@@ -417,10 +417,14 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
         ("sensors.json", "Which sensors the device has (name, vendor, range, resolution, unit, what v0..v4 mean) and the device axes."),
         ("sensors.jsonl", "About once a second from the page: `screen_angle`, `pose` (browser orientation), `gps`, `view_turn`, `camera` (alignment)."),
         ("camera.jsonl", "One line per frame: its camera picture in `camera.mjpg` (`off`, `len`), size, transform `a`,`b` (cam_uv = A·sensor_uv + b, A column-major, uv 0..1, sensor image unturned), `dt_ms` if it is the picture of a neighbouring frame."),
-        ("camera.mjpg", "The camera pictures: JPEG files one after another."),
+        ("camera.mjpg", "The camera pictures: JPEG files one after another. With a FLIR ONE these come from its own visual camera, taken together with each thermal frame."),
+        ("phone.jsonl", "With a FLIR ONE: the phone camera's pictures besides (same fields as camera.jsonl; the transform is only a rough guess)."),
+        ("phone.mjpg", "With a FLIR ONE: pictures of the phone camera in full resolution, for a closer look."),
+        ("flirone.isr", "With a FLIR ONE: its 80×60 values as delivered (14-bit radiometric counts, same file format as frames.isr). Temperatures in frames.isr were computed from them, see `camera.radiometry` in session.json."),
+        ("flirone.jsonl", "With a FLIR ONE, one line per frame: `offset` of the Planck curve used, the Lepton's own spot meter (`spot_c`) and the conversion there (`spot_conv_c`), sensor (`fpa_c`), housing and shutter temperatures, `ffc_state`."),
         ("analysis.json", "Spots and areas placed in the analysis."),
         ("transcript.json", "What was said, transcribed automatically (Whisper): `tracks[].segments[]` with `start_ms`, `end_ms` (absolute) and `text`. May contain mishearings."),
-        ("ocr.json", "Text read automatically in the camera pictures (OCR): `lines[]` per picture (`seq`, `text`, `conf` %, `box` 0..1 of the picture) and `texts[]` (each text once, with all frames it was seen on). May contain misreadings."),
+        ("ocr.json", "Text read automatically in the camera pictures (OCR): `lines[]` per picture (`seq`, `text`, `conf` %, `box` 0..1 of the picture; `source: \"phone\"` when read in phone.mjpg) and `texts[]` (each text once, with all frames it was seen on). May contain misreadings."),
         ("camera.orig.jsonl", "camera.jsonl as recorded, before the overlay was adjusted in the analysis."),
     ];
     for (f, what) in files {
@@ -432,7 +436,7 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
         s.push_str("- `voice-<ms>.*`: sound tracks (what was said while measuring), starting at server time <ms>.\n");
     }
     let sound = fs::read_dir(dir).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("voice-"))).unwrap_or(false);
-    if (sound && !has("transcript.json")) || (has("camera.mjpg") && !has("ocr.json")) {
+    if (sound && !has("transcript.json")) || ((has("camera.mjpg") || has("phone.mjpg")) && !has("ocr.json")) {
         s.push_str(
             r#"
 ## Not processed yet

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use isotherm_core::{record, synth, wire, ThermalFrame};
+use isotherm_core::{flirone, record, synth, wire, ThermalFrame};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use isotherm_core::{UVC_HEIGHT, WIDTH};
 use serde::Serialize;
@@ -77,6 +77,14 @@ pub fn usb_detach() {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Status {
     pub connected: bool,
+    /// The camera brings its own picture of the visual scene (FLIR ONE): it
+    /// comes as `ISJ1` packets on the WebSocket and is stored as camera.mjpg.
+    pub picture: bool,
+    /// How raw values were obtained, when not given by the camera itself.
+    pub radiometry: Option<String>,
+    /// Size of the thermal image (0 until the first frame).
+    pub width: usize,
+    pub height: usize,
     pub device: Option<String>,
     pub card: Option<String>,
     pub bus: Option<String>,
@@ -117,6 +125,7 @@ impl Shared {
             device: s.device.clone(),
             card: s.card.clone(),
             bus: s.bus.clone(),
+            radiometry: s.radiometry.clone(),
         }
     }
 
@@ -147,7 +156,9 @@ impl Counter {
         }
     }
 
-    pub(crate) fn publish(&mut self, shared: &Shared, raw: &ThermalFrame) {
+    /// Sends a frame to all clients and the recording; returns its sequence
+    /// number and time.
+    pub(crate) fn publish(&mut self, shared: &Shared, raw: &ThermalFrame) -> (u32, u64) {
         self.seq = self.seq.wrapping_add(1);
         self.window_frames += 1;
         let t = now_ms();
@@ -167,10 +178,75 @@ impl Counter {
         };
         shared.set_status(|s| {
             s.frames += 1;
+            (s.width, s.height) = (raw.width, raw.height);
             if let Some(fps) = fps {
                 s.fps = fps;
             }
         });
+        (self.seq, t)
+    }
+
+    /// A FLIR ONE frame: temperature to all clients and the recording, its
+    /// picture after it (`ISJ1`, see [`picture_packet`]) and into the recording.
+    pub(crate) fn publish_flir(&mut self, shared: &Shared, f: &flirone::Frame, r: &mut flirone::Radiometry) {
+        let conv = r.update(f);
+        // During the flat-field correction the image is the closed shutter.
+        if !f.status.valid() {
+            return;
+        }
+        let frame = r.convert(f);
+        let (seq, t) = self.publish(shared, &frame);
+        let mut p = shared.pipeline.lock().unwrap();
+        let view = p.picture_view.clone();
+        if let Some(rec) = p.recorder.as_mut() {
+            rec.add_flir(seq, f, &conv, view.as_ref());
+        }
+        drop(p);
+        if !f.jpeg.is_empty() {
+            let _ = shared.frames.send(Arc::new(picture_packet(seq, t, &f.jpeg)));
+        }
+    }
+}
+
+/// Picture of a camera with its own visual camera, sent after the thermal
+/// frame it belongs to: magic `ISJ1`, u32 sequence number, u64 time (ms),
+/// then the JPEG (all little-endian).
+pub fn picture_packet(seq: u32, time_ms: u64, jpeg: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + jpeg.len());
+    out.extend_from_slice(b"ISJ1");
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&time_ms.to_le_bytes());
+    out.extend_from_slice(jpeg);
+    out
+}
+
+/// Streams from a FLIR ONE on a usbdevfs descriptor until it ends or `go_on`
+/// says stop; returns why it ended.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn run_flir(fd: std::os::fd::OwnedFd, name: &str, shared: &Shared, counter: &mut Counter, go_on: &dyn Fn() -> bool) -> String {
+    let mut cam = match crate::flirone::FlirOne::open(fd) {
+        Ok(c) => c,
+        Err(e) => return format!("FLIR ONE: {e}"),
+    };
+    tracing::info!("streaming from FLIR ONE at {name}");
+    shared.set_status(|s| {
+        s.connected = true;
+        s.picture = true;
+        s.radiometry = Some(flirone::DESCRIPTION.into());
+        s.device = Some(name.to_string());
+        s.card = Some("FLIR ONE".into());
+        s.bus = None;
+        s.error = None;
+    });
+    let mut r = flirone::Radiometry::default();
+    // The flat-field correction takes a moment; FLIR's own timeout is longer.
+    let res = cam.stream(Duration::from_secs(5), |f| {
+        counter.publish_flir(shared, &f, &mut r);
+        go_on()
+    });
+    match res {
+        Ok(()) => "camera changed".into(),
+        Err(e) => e.to_string(),
     }
 }
 
@@ -234,8 +310,35 @@ fn run_raw_dump(path: &std::path::Path, shared: &Shared) {
     }
 }
 
+/// Loops over a FLIR ONE dump (bulk data of endpoint 0x85 as read) at about 9 fps.
+fn run_flir_dump(data: &[u8], path: &std::path::Path, shared: &Shared) {
+    let frames = flirone::Parser::new().push(data);
+    if frames.is_empty() {
+        shared.set_status(|s| s.error = Some(format!("{}: no complete FLIR ONE frame", path.display())));
+        return;
+    }
+    shared.set_status(|s| {
+        s.connected = true;
+        s.picture = true;
+        s.radiometry = Some(flirone::DESCRIPTION.into());
+        s.device = Some(format!("replay:{}", path.display()));
+        s.card = Some("FLIR ONE (Aufzeichnung)".into());
+    });
+    let mut counter = Counter::new();
+    let mut r = flirone::Radiometry::default();
+    for f in frames.iter().cycle() {
+        counter.publish_flir(shared, f, &mut r);
+        std::thread::sleep(Duration::from_millis(115));
+    }
+}
+
 fn run_replay(dir: &std::path::Path, shared: &Shared) {
     if dir.is_file() {
+        if let Ok(data) = std::fs::read(dir) {
+            if data.windows(4).take(1 << 20).any(|w| w == flirone::MAGIC) && data.len() % isotherm_core::UVC_FRAME_BYTES != 0 {
+                return run_flir_dump(&data, dir, shared);
+            }
+        }
         return run_raw_dump(dir, shared);
     }
     let path = dir.join("frames.isr");
@@ -336,6 +439,22 @@ fn run_camera(source: Source, shared: &Shared) {
     let mut counter = Counter::new();
     let mut last_error = String::new();
     loop {
+        // The FLIR ONE is no video device: read it over USB when it is there.
+        if matches!(source, Source::Auto) {
+            if let Some(path) = crate::uvc::find_device(flirone::VID, flirone::PID) {
+                let err = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+                    Ok(f) => run_flir(f.into(), &path.display().to_string(), shared, &mut counter, &|| true),
+                    Err(e) => format!("FLIR ONE {}: {e} (udev-Regel installiert?)", path.display()),
+                };
+                if err != last_error {
+                    tracing::warn!("FLIR ONE: {err}");
+                    last_error = err.clone();
+                }
+                shared.set_status(|s| *s = Status { frames: s.frames, error: Some(err), ..Default::default() });
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        }
         let (path, mut dev) = match open_any(&source) {
             Ok(x) => x,
             Err(e) => {
@@ -418,12 +537,15 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
     loop {
         let (fd, name): (OwnedFd, String) = match &from {
             UsbFrom::Path(p) => {
-                let path = p.clone().or_else(|| uvc::find_device(USB_VID, USB_PID));
+                let path = p
+                    .clone()
+                    .or_else(|| uvc::find_device(USB_VID, USB_PID))
+                    .or_else(|| uvc::find_device(flirone::VID, flirone::PID));
                 let Some(path) = path else {
                     shared.set_status(|s| {
                         *s = Status {
                             frames: s.frames,
-                            error: Some("camera 0bda:5830 not found".into()),
+                            error: Some("camera 0bda:5830 or FLIR ONE 09cb:1996 not found".into()),
                             ..Default::default()
                         }
                     });
@@ -479,6 +601,21 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
             }
         };
 
+        if crate::flirone::usb_id(std::os::fd::AsRawFd::as_raw_fd(&fd)) == Some((flirone::VID, flirone::PID)) {
+            let slot = matches!(from, UsbFrom::Slot);
+            let go_on = || !slot || usb_slot::SLOT.lock().unwrap().1 == seen_gen;
+            let err = run_flir(fd, &name, shared, &mut counter, &go_on);
+            tracing::warn!("FLIR ONE stream ended: {err}");
+            shared.set_status(|s| *s = Status { frames: s.frames, error: Some(err), ..Default::default() });
+            std::thread::sleep(Duration::from_millis(500));
+            if slot {
+                let s = usb_slot::SLOT.lock().unwrap();
+                if s.0.is_some() && s.1 == seen_gen {
+                    seen_gen = seen_gen.wrapping_sub(1);
+                }
+            }
+            continue;
+        }
         let mut cam = match uvc::Camera::open(fd, WIDTH as u16, UVC_HEIGHT as u16) {
             Ok(c) => c,
             Err(e) => {
@@ -503,7 +640,9 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
         });
         let res = cam.stream(Duration::from_secs(3), |buf| {
             match ThermalFrame::from_uvc(buf) {
-                Ok(f) => counter.publish(shared, &f),
+                Ok(f) => {
+                    counter.publish(shared, &f);
+                }
                 Err(e) => tracing::debug!("skipping frame: {e}"),
             }
             // Stop when the host app handed over a new descriptor.

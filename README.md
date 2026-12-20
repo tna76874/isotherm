@@ -1,6 +1,7 @@
 # Isotherm
 
-Wärmebild für 256×192-UVC-Wärmebildkameras (USB-ID `0bda:5830`): live ansehen,
+Wärmebild für 256×192-UVC-Wärmebildkameras (USB-ID `0bda:5830`) und die
+FLIR ONE Gen 3 (`09cb:1996`, [siehe unten](#flir-one)): live ansehen,
 Messungen aufnehmen und auswerten – im Browser, als Desktop-App, als
 Android-App. Dazu ein **Wärmespiel**: Bewegungsspiele für Kinder und
 Erwachsene vor der Kamera, bedient nur mit der warmen Hand.
@@ -410,7 +411,11 @@ Beim Start bittet das Spiel kurz alle aus dem Bild, um den leeren Raum zu
 lernen. Ist die Kamera hochkant oder auf dem Kopf montiert: **↻ 90°** unten rechts
 (oder Taste `R`) dreht das Bild schrittweise, das Spielfeld wird dann hochkant.
 Das Spiel merkt sich die Lage. Danach: **Hand in einen bunten Knopf halten, bis er voll ist** – so
-wird alles bedient, ganz ohne Tastatur. Stehen zwei Personen links und rechts,
+wird alles bedient, ganz ohne Tastatur. Die Knöpfe liegen alle in einer Reihe am
+oberen Bildrand (hochkant in zwei Reihen), also mit erhobener Hand erreichbar und
+nicht dort, wo man ohnehin steht. Ist mehr als ein Knopf verdeckt, lädt keiner:
+Das Spiel wartet, bis nur noch einer gehalten wird („Nur einen Knopf halten“),
+so startet nie versehentlich etwas. Stehen zwei Personen links und rechts,
 wird es ein Duell mit geteiltem Bild.
 
 | Spiel | |
@@ -624,6 +629,71 @@ Nachbarbilds ist). Die Ausrichtung steht in `session.json` unter `orientation`
 (ab Bildnummer `from_seq`: erst spiegeln, wenn `flip`, dann `turn` mal 90° im
 Uhrzeigersinn). Beides ist im Rohdaten-Export und beim Import dabei.
 
+## FLIR ONE
+
+Die **FLIR ONE Gen 3** (USB-C/Micro-USB, USB-ID `09cb:1996`) geht als zweite
+Kamera, unter Linux (auch Raspberry Pi) und in der Android-App. Unter Windows
+nicht: dort braucht sie einen eigenen USB-Treiber (WinUSB), den Isotherm nicht
+mitbringt. Anstecken genügt: Isotherm erkennt, welche Kamera es ist. Linux
+braucht dafür die udev-Regel aus der Installation (enthält beide Kameras).
+
+- **Wärmebild:** 80×60 Bildpunkte (Lepton 2.5), etwa 8,7 Bilder/s. Der
+  Wärmebild-Sensor macht von Zeit zu Zeit einen Abgleich mit dem Verschluss
+  (klickt hörbar); Bilder währenddessen werden nicht gespeichert. Das
+  Wärmespiel rechnet das Bild auf die übliche Spielfeld-Größe hoch.
+- **Eigenes Kamerabild:** Die FLIR ONE hat eine eigene Kamera (1440×1080),
+  die zu *jedem* Wärmebild ein Foto liefert, aus demselben Gehäuse und fest
+  ausgerichtet. Dieses Bild liegt in der App unter dem Wärmebild (Überblenden
+  wie gewohnt; **Kamerabild ausrichten** gilt dafür getrennt) und wird zu jedem
+  Wärmebild in voller Größe in `camera.mjpg` gespeichert. Das macht der Server
+  selbst, auch ohne offene Seite.
+- **Handykamera zusätzlich in HD:** Läuft die Handykamera (bzw. Webcam), nimmt
+  die App von ihr etwa alle 0,3 s ein Foto in voller Auflösung auf, für
+  Details, die die kleine FLIR-Kamera nicht zeigt (`phone.mjpg`,
+  `phone.jsonl`, gleiches Format wie `camera.*`). In der Auswertung öffnet
+  **📱 Handyfoto (HD)** das Foto zum aktuellen Bild in voller Größe.
+- **Rohdaten:** `flirone.isr` enthält die unveränderten Sensorwerte (14 Bit)
+  jedes gespeicherten Bildes, `flirone.jsonl` je Bild die Werte, mit denen sie
+  umgerechnet wurden (siehe unten). Damit lässt sich die Umrechnung jederzeit
+  anders wiederholen.
+
+### Wie aus den Rohwerten Temperaturen werden
+
+Der Sensor misst Strahlung, nicht Temperatur. Umgerechnet wird so, wie FLIR es
+in seinen eigenen Bildern tut (Planck'sches Strahlungsgesetz, in der von FLIR
+benutzten Form mit fünf Kalibrierwerten je Kameramodell):
+
+```
+S = 4 · Rohwert                     (14-Bit-Wert → 16-Bit-Skala der FLIR-Kalibrierung)
+T = B / ln( R1 / (R2 · (S + O)) + F )      in Kelvin
+R1 = 16495,186   R2 = 0,011747577   B = 1426,9   F = 1   O = −1835   (FLIR ONE Gen 3)
+```
+
+`B` entspricht c₂/λ (zweite Strahlungskonstante durch die wirksame
+Wellenlänge, hier ≈ 10 µm), `R1/R2` dem Planck-Vorfaktor samt
+Sensor-Empfindlichkeit. Diese Werte schreibt FLIR selbst in die EXIF-Daten
+jedes Fotos einer FLIR ONE Gen 3 (ausgelesen mit ExifTool).
+
+Der **Offset `O`** hängt von der Temperatur des Sensors ab, die sich ständig
+ändert. Die Kamera liefert dafür in jedem Bild ihre eigene Messung mit: Der
+Lepton-Sensor rechnet selbst die Temperatur eines Messfelds in der Bildmitte
+aus (*Spotmeter*, in den Telemetriezeilen). Isotherm legt `O` je Bild so, dass
+die Planck-Kurve genau diese Temperatur im Messfeld ergibt (geglättet), und
+rechnet damit das ganze Bild um. So stimmt die Umrechnung mit der der Kamera
+überein, und die Kurve sorgt für richtige Abstände zwischen warm und kalt.
+Emissionsgrad 1 (wie die Kamera); für glänzende Flächen gilt wie immer, dass
+die gemessene Temperatur zu niedrig ist.
+
+Geprüft mit einer Aufnahme (73 Bilder): Mit den Gen-3-Werten trifft die Kurve
+den Spotmeter der Kamera über 25–36 °C mit ±0,03 K Streuung; mit den oft
+zitierten Werten der FLIR ONE Gen 2 liegt sie fast 5 K daneben. Grenze ist die
+Kamera selbst: FLIR gibt für den Sensor ±5 K (bzw. ±5 %) an.
+
+Quellen: ExifTool-Forum, Thema 16514 (Gen-3-Werte), Thermimage (`raw2temp`),
+EEVblog-Forum „Question about FLIR One for Android“ (Planck-Form, Faktor 4),
+fnoop/flirone-v4l2 (USB-Protokoll), Lepton-Datenblatt und Software-Interface
+(Telemetrie, Spotmeter).
+
 ## Sensoren: Bewegung, Drehung, Stockwerk, Licht
 
 Während einer Messung zeichnet das Gerät **alle Sensoren auf, die es hat**, damit
@@ -697,6 +767,9 @@ hochgeladen.
   gruppiert und je Szene die zwei schärfsten gelesen (etwa 1–2 s je Bild);
   unsichere Zeilen fallen weg, gleiche Texte stehen einmal da. Ergebnis:
   `ocr.json`. Tipp: Für kleine Typenschilder kurz ruhig und nah davor halten.
+  Mit einer **FLIR ONE** werden beide Bildquellen gelesen: das Bild ihrer
+  eigenen Kamera und die HD-Fotos der Handykamera (diese Zeilen haben
+  `"source": "phone"`).
 - **⤓ Dokumentation (.zip):** das Paket zum Weitergeben:
   - `Bericht.html` – Kurzfassung, Ablauf (Orte, Markierungen, Gesagtes,
     gelesene Texte mit Uhrzeit), Bilder der wichtigen Momente (Wärmebild,

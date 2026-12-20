@@ -41,7 +41,11 @@
     saveCameraSettings,
     GOOD_SCORE,
     cameraVideo,
+    pictureOn,
+    alignKey,
+    phoneOverlay,
   } from './camera.svelte'
+  import { compose, uvAffine } from './orient'
   import { zoomFor, type Gesture } from './realign'
   import { fmtBytes, fmtDuration, fmtTime, kindLabel } from './format'
   import { motion, resumeMotion, startMotion, stopMotion } from './motion.svelte'
@@ -116,8 +120,8 @@
     return serveRemote({
       state: () => pack({ flip, follow, lastStopped, error: sessionError }),
       picture: () => {
-        const v = cameraVideo()
-        return v && camOverlay ? { video: v, A: [...camOverlay.A], b: [...camOverlay.b] } : null
+        const v = camOverlay?.video
+        return v && !(v instanceof ImageBitmap) ? { video: v, A: [...camOverlay!.A], b: [...camOverlay!.b] } : null
       },
       run,
     })
@@ -161,13 +165,40 @@
   const turn = $derived(view.turn)
   /** Height per width of the thermal view (portrait phones size the image by it). */
   const viewAspect = $derived(view.turn % 2 ? 256 / 192 : 192 / 256)
-  const camOverlay = $derived(camera.status === 'on' ? overlay(frame, view, sensors.screenAngle) : null)
+  const camOverlay = $derived(pictureOn() ? overlay(frame, view, sensors.screenAngle) : null)
   // One camera picture per thermal frame of a measurement (see camrec.svelte.ts).
+  // With a FLIR ONE the server stores its own picture of every frame; the
+  // phone camera, if on, goes besides in full resolution.
   $effect(() => {
     const ov = camOverlay, f = frame
     if (!ov || !f || !recording || !camrec.auto) return
     const v = cameraVideo()
-    if (v) untrack(() => capture(v, f.seq, ov, view, recording!))
+    if (!camera.own) {
+      if (v) untrack(() => capture(v, f.seq, ov, view, recording!))
+      return
+    }
+    const pv = untrack(() => phoneOverlay(f, view, sensors.screenAngle))
+    if (v && pv) untrack(() => capture(v, f.seq, pv, view, recording!, 'phone'))
+  })
+  // The server needs to know how the FLIR ONE's picture lies under the thermal image.
+  // At most every 300 ms, the latest state (the alignment may follow every frame).
+  let viewSent = ''
+  let viewNext: { text: string; v: Parameters<typeof api.setPictureView>[0] } | null = null
+  let viewTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => {
+    const ov = camOverlay
+    if (!ov || !camera.own || isClient()) return
+    const s = compose({ M: ov.A, m: ov.b }, uvAffine(view))
+    const v = { a: s.M.map((x) => +x.toFixed(6)), b: s.m.map((x) => +x.toFixed(6)), mode: ov.mode, strength: +ov.strength.toFixed(3) }
+    const text = JSON.stringify(v)
+    if (text === viewSent) return
+    viewNext = { text, v }
+    viewTimer ??= setTimeout(() => {
+      viewTimer = undefined
+      const n = viewNext!
+      viewSent = n.text
+      api.setPictureView(n.v).catch(() => (viewSent = ''))
+    }, 300)
   })
   $effect(() => {
     // Persist overlay settings when they change.
@@ -205,16 +236,16 @@
     if (frame) moveCamera(frame, view, sensors.screenAngle, g)
   }
   const fadeBy = (by: number) => (camera.strength = Math.min(1, Math.max(0, camera.strength + by)))
-  const camStored = $derived(camera.aligns[String(sensors.screenAngle)] ?? null)
+  const camStored = $derived(camera.aligns[alignKey(sensors.screenAngle)] ?? null)
 
   // Aligns by itself as soon as camera and thermal image are there; then
   // small corrections every few seconds (the distance changes the offset).
   onMount(() => {
     if (isClient()) return
     const t = setInterval(() => {
-      if (camera.status !== 'on' || camera.busy || !frame) return
+      if (!pictureOn() || camera.busy || !frame) return
       if (needsAlign(sensors.screenAngle)) alignNow('full')
-      else if (camera.track && camera.aligns[String(sensors.screenAngle)]) alignNow('track')
+      else if (camera.track && camera.aligns[alignKey(sensors.screenAngle)]) alignNow('track')
     }, 1500)
     return () => clearInterval(t)
   })
@@ -560,7 +591,7 @@
 </script>
 
 {#snippet zoomBar()}
-  {#if camera.zoom && !recording}
+  {#if camera.zoom && !recording && !camera.own}
     {@const z = camera.zoom}
     <div class="zoom">
       <span>Kamera-Zoom {z.value.toFixed(1).replace('.', ',')}×</span>
@@ -579,9 +610,9 @@
         title="Zoomt so, dass die Kamera genau den Ausschnitt des Wärmebilds zeigt: mehr Einzelheiten, nichts fehlt am Rand">Passend</button
       >
     </div>
-  {:else if camera.zoom}
+  {:else if camera.zoom && !camera.own}
     <p class="hint">Kamera-Zoom {camera.zoom.value.toFixed(1).replace('.', ',')}× (während der Messung fest)</p>
-  {:else}
+  {:else if !camera.own}
     <p class="hint">Diese Kamera lässt sich hier nicht zoomen.</p>
   {/if}
 {/snippet}
@@ -673,7 +704,7 @@
         </div>
       {/if}
     </div>
-    {#if expert && camera.status === 'on' && !fullscreen && status?.camera.connected && frame && (!layout.phone || tab === 'kamera' || aligning)}
+    {#if expert && pictureOn() && !fullscreen && status?.camera.connected && frame && (!layout.phone || tab === 'kamera' || aligning)}
       <!-- Fine alignment right under the image, so the effect is visible while adjusting. -->
       <div class="nudge" aria-label="Kamerabild ausrichten">
         {#if !layout.phone}<button onclick={() => turnMount(1)} title="Wärmebild um 90° drehen">↻ 90°</button>{/if}
@@ -719,7 +750,7 @@
             {@render zoomBar()}
             {#if camera.note}<p class="hint">{camera.note}</p>{/if}
           </div>
-        {:else if camera.status === 'on' && frame}
+        {:else if pictureOn() && frame}
           <button onclick={toggleAligning}>✥ Kamerabild ausrichten</button>
           <p class="hint">Rechts im Bild hoch/runter wischen: Kamerabild ↔ Wärmebild · Zwei Finger: Kamerabild zurechtrücken</p>
         {:else if cameraSupported() && camera.status !== 'starting'}
@@ -820,7 +851,16 @@
           <div class="kv"><span>Dauer</span><b>{fmtDuration(now - recording.started_ms)}</b></div>
           <div class="kv"><span>Bilder</span><b>{recording.frames.toLocaleString('de-DE')}</b></div>
           <div class="kv"><span>Größe</span><b>{fmtBytes(recording.bytes)}</b></div>
-          {#if camrec.stored}
+          {#if camera.own}
+            <div class="kv" title="Die FLIR ONE hat eine eigene Kamera: ihr Bild wird mit jedem Wärmebild gespeichert, in voller Auflösung.">
+              <span>Kamerabilder</span><b>FLIR ONE, je Wärmebild</b>
+            </div>
+            {#if camrec.phone}
+              <div class="kv" title="Bilder der Handykamera in voller Auflösung, zusätzlich zum Bild der FLIR ONE (zum genaueren Ansehen).">
+                <span>Handyfotos (HD)</span><b>{camrec.phone.toLocaleString('de-DE')}</b>
+              </div>
+            {/if}
+          {:else if camrec.stored}
             <div class="kv" title="Gespeicherte Kamerabilder und wie viele davon in voller Auflösung; die übrigen sind verkleinert.">
               <span>Kamerabilder</span><b>{camrec.stored.toLocaleString('de-DE')} · {camrec.full.toLocaleString('de-DE')} voll</b>
             </div>
@@ -959,16 +999,23 @@
       {#if !cameraSupported()}
         <p class="hint">{isClient() ? 'Das Handy hat keine Kamera für die App freigegeben.' : 'Nur direkt auf dem Gerät verfügbar (Android-App oder localhost), nicht über das Netzwerk per http.'}</p>
       {:else}
+        {#if camera.own}
+          <p class="hint">
+            <b>Kamerabild der FLIR ONE:</b> Ihre eigene Kamera liegt unter dem Wärmebild und wird mit jedem Wärmebild
+            gespeichert. Die Handykamera kann zusätzlich laufen: Ihre Bilder werden in voller Auflösung daneben
+            gespeichert, zum genaueren Ansehen (Auswertung: „Handyfoto“). Texterkennung liest beide.
+          </p>
+        {/if}
         <div class="row">
           {#if camera.on}
-            <button onclick={switchOffCamera}>Kamera aus</button>
+            <button onclick={switchOffCamera}>{camera.own ? 'Handykamera aus' : 'Kamera aus'}</button>
           {:else}
-            <button class="primary" onclick={startCamera}>Kamerabild einblenden</button>
+            <button class={camera.own ? '' : 'primary'} onclick={startCamera}>{camera.own ? 'Handykamera zusätzlich (HD)' : 'Kamerabild einblenden'}</button>
           {/if}
         </div>
         {#if camera.status === 'starting'}<p class="hint">Kamera startet …</p>{/if}
         {#if camera.status === 'error'}<CopyError text={camera.error} context="Kamerabild" />{/if}
-        {#if camera.status === 'on'}
+        {#if pictureOn()}
           <div class="seg">
             <button class:active={camera.mode === 'blend'} onclick={() => (camera.mode = 'blend')}>Überblenden</button>
             <button class:active={camera.mode === 'edges'} onclick={() => (camera.mode = 'edges')}>Kanten</button>

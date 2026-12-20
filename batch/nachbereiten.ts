@@ -233,7 +233,7 @@ function plan(dir: string): Work | string {
     tracks: opt['nur-text'] ? [] : markers.filter((m) => !done.has(m.audio!)).sort((a, b) => a.time_ms - b.time_ms),
     // Only tracks that gave real text: else the sound may be all there is.
     spoken: opt['nur-text'] || opt['ton-behalten'] ? [] : markers.filter((m) => understood(done.get(m.audio!)?.segments ?? [])).map((m) => m.audio!),
-    ocr: !opt['nur-ton'] && fs.existsSync(path.join(dir, 'camera.mjpg')) && (opt.neu || old?.engine !== OCR_ENGINE),
+    ocr: !opt['nur-ton'] && (fs.existsSync(path.join(dir, 'camera.mjpg')) || fs.existsSync(path.join(dir, 'phone.mjpg'))) && (opt.neu || old?.engine !== OCR_ENGINE),
   }
 }
 
@@ -259,16 +259,34 @@ async function transcribe(w: Work, notes: string[]) {
   }
 }
 
+/**
+ * Text in the camera pictures (camera.mjpg) and, with a FLIR ONE, in the phone
+ * camera's pictures besides (phone.mjpg, lines marked `source: "phone"`).
+ */
 async function readText(w: Work) {
+  const found: OcrLine[] = []
+  const n = { pictures: 0, scenes: 0, read: 0 }
+  for (const stream of ['camera', 'phone'] as const) {
+    if (!fs.existsSync(path.join(w.dir, `${stream}.mjpg`))) continue
+    const r = await readStream(w, stream, found)
+    n.pictures += r.pictures
+    n.scenes += r.scenes
+    n.read += r.read
+  }
+  writeWhole(path.join(w.dir, 'ocr.json'), JSON.stringify(ocrResult(OCR_ENGINE, n, found), null, 2))
+}
+
+async function readStream(w: Work, stream: 'camera' | 'phone', found: OcrLine[]) {
+  const name = stream === 'phone' ? 'Handyfotos: ' : ''
   // Own pictures only (a frame that refers to a neighbour's shows the same).
-  const pics = lines<CameraPic>(path.join(w.dir, 'camera.jsonl'))
+  const pics = lines<CameraPic>(path.join(w.dir, `${stream}.jsonl`))
     .filter((p) => typeof p.seq === 'number' && p.len > 0 && !p.dt_ms)
     .sort((a, b) => a.seq - b.seq)
-  const fd = fs.openSync(path.join(w.dir, 'camera.mjpg'), 'r')
+  const fd = fs.openSync(path.join(w.dir, `${stream}.mjpg`), 'r')
   try {
     const jpeg = (p: CameraPic) => {
       const b = Buffer.alloc(p.len)
-      if (fs.readSync(fd, b, 0, p.len, p.off) < p.len) throw new Error('camera.mjpg ist abgeschnitten')
+      if (fs.readSync(fd, b, 0, p.len, p.off) < p.len) throw new Error(`${stream}.mjpg ist abgeschnitten`)
       return b
     }
     // A picture cut off by an abrupt end is left out.
@@ -276,7 +294,7 @@ async function readText(w: Work) {
     const sample = pics.filter((_, i) => i % step === 0)
     const all: Seen<CameraPic>[] = []
     for (let i = 0; i < sample.length; i += 8) {
-      progress(`Bilder sichten: ${i} von ${sample.length}`)
+      progress(`${name}Bilder sichten: ${i} von ${sample.length}`)
       const part = await Promise.all(
         sample.slice(i, i + 8).map(async (p) => {
           const k = Math.min(1, SCAN_LONG / Math.max(p.width, p.height))
@@ -291,18 +309,17 @@ async function readText(w: Work) {
     }
     const scenes = scenesOf(all)
     const toRead = choose(scenes)
-    const found: OcrLine[] = []
     const nets = toRead.length ? await ocrNets(progress) : null
     for (const [i, p] of toRead.entries()) {
-      progress(`Schrift lesen: Bild ${i + 1} von ${toRead.length}`)
+      progress(`${name}Schrift lesen: Bild ${i + 1} von ${toRead.length}`)
       const b = jpeg(p)
       const [img, small] = await Promise.all([pixels(b, p.width, p.height), pixels(b, ...detSize(p.width, p.height))])
       for (const l of await readPicture(nets!, img, small)) {
         const conf = Math.round(l.conf * 100)
-        if (plausible(l.text, conf)) found.push({ seq: p.seq, time_ms: p.time_ms, text: l.text, conf, box: l.box })
+        if (plausible(l.text, conf)) found.push({ seq: p.seq, time_ms: p.time_ms, text: l.text, conf, box: l.box, ...(stream === 'phone' ? { source: stream } : {}) })
       }
     }
-    writeWhole(path.join(w.dir, 'ocr.json'), JSON.stringify(ocrResult(OCR_ENGINE, { pictures: pics.length, scenes: scenes.length, read: toRead.length }, found), null, 2))
+    return { pictures: pics.length, scenes: scenes.length, read: toRead.length }
   } finally {
     fs.closeSync(fd)
   }

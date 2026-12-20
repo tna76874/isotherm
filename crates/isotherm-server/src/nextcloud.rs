@@ -355,7 +355,7 @@ fn file_sha(path: &Path) -> io::Result<String> {
 
 /// The raw recordings never change once written.
 fn is_raw(name: &str) -> bool {
-    matches!(name, "frames.isr" | "camera.mjpg")
+    matches!(name, "frames.isr" | "camera.mjpg" | "phone.mjpg" | "flirone.isr")
 }
 
 /// Requests as one user.

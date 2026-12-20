@@ -162,7 +162,8 @@ function moments(r: ReportInput): Moment[] {
       title: `Text: „${tx.text}“`,
       kind: 'text',
       seq,
-      ocrBoxes: r.ocr!.lines.filter((l) => l.seq === seq).map((l) => l.box),
+      // Boxes are drawn on the camera picture: not those read in a phone picture.
+      ocrBoxes: r.ocr!.lines.filter((l) => l.seq === seq && !l.source).map((l) => l.box),
     })
   }
   out.sort((a, b) => a.t - b.t)

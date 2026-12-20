@@ -9,6 +9,10 @@
 // frame still gets none (it never reached this page), the server lets it refer
 // to the closest picture when the measurement ends (CameraPic.dt_ms).
 //
+// With a FLIR ONE the server stores the camera's own picture of every frame
+// itself; the phone camera then goes on besides as a second stream ("phone":
+// phone.mjpg/.jsonl), only in full resolution, as often as one is done.
+//
 // Files in the session: camera.mjpg (JPEGs one after another) and
 // camera.jsonl (one line per frame: seq, byte range, size, transform; see
 // session::CameraPic). Transform: cam_uv = A·sensor_uv + b, in coordinates
@@ -27,6 +31,8 @@ export const camrec = $state({
   /** Pictures stored in this measurement, and how many of them in full size. */
   stored: 0,
   full: 0,
+  /** Phone camera pictures besides a FLIR ONE's own (full size). */
+  phone: 0,
   error: '',
 })
 
@@ -37,6 +43,7 @@ export const saveCamrecSettings = () => {
 export function resetCamrec() {
   camrec.stored = 0
   camrec.full = 0
+  camrec.phone = 0
   camrec.error = ''
 }
 
@@ -50,24 +57,30 @@ const MAX_WAITING = 50
 /** Full-size pictures above 1280 pixels: at most one in this time (ms), to keep files small. */
 const BIG_EVERY = 400
 
-type Lane = 'full' | 'small'
+/** Phone pictures besides a FLIR ONE: at most one in this time (ms). */
+const PHONE_EVERY = 300
+
+type Lane = 'full' | 'small' | 'phone'
 type Result = { lane: Lane; status: number; stored: boolean; error: string }
 
-const waiting: Record<Lane, number> = { full: 0, small: 0 }
+const waiting: Record<Lane, number> = { full: 0, small: 0, phone: 0 }
 const workers: Partial<Record<Lane, Worker>> = {}
 let idle: (() => void)[] = []
 let lastSeq = -1
 let lastBig = 0
+let lastPhoneSeq = -1
+let lastPhone = 0
 const useWorkers = typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined'
 
 function done(r: Result) {
   waiting[r.lane]--
-  if (!waiting.full && !waiting.small) {
+  if (!waiting.full && !waiting.small && !waiting.phone) {
     idle.forEach((f) => f())
     idle = []
   }
   if (r.status === 409) return // measurement just ended
   if (r.status !== 200) camrec.error = `Kamerabild nicht gespeichert: ${r.error || `HTTP ${r.status}`}`
+  else if (r.stored && r.lane === 'phone') camrec.phone++
   else if (r.stored) {
     camrec.stored++
     if (r.lane === 'full') camrec.full++
@@ -86,7 +99,7 @@ function worker(lane: Lane): Worker {
 
 /** Waits until the pictures taken so far are stored (at most a few seconds). */
 export function flushCamrec(): Promise<void> {
-  if (!waiting.full && !waiting.small) return Promise.resolve()
+  if (!waiting.full && !waiting.small && !waiting.phone) return Promise.resolve()
   return new Promise((res) => {
     idle.push(res)
     setTimeout(res, 3000)
@@ -96,29 +109,37 @@ export function flushCamrec(): Promise<void> {
 /**
  * Takes the camera picture for thermal frame `seq` right now (call when the
  * frame arrives). ov: the live overlay in view coordinates of orientation o.
+ * stream "phone": the phone camera besides a FLIR ONE's own pictures, in full
+ * size only (phone.mjpg).
  */
-export function capture(video: HTMLVideoElement, seq: number, ov: CameraOverlay, o: Orient, rec: RecordingStatus) {
-  if (seq === lastSeq || !video.videoWidth) return
+export function capture(video: HTMLVideoElement, seq: number, ov: CameraOverlay, o: Orient, rec: RecordingStatus, stream: 'camera' | 'phone' = 'camera') {
+  const phone = stream === 'phone'
+  if (seq === (phone ? lastPhoneSeq : lastSeq) || !video.videoWidth) return
   // Only every n-th frame may be recorded; the others need no picture.
   if (rec.first_seq != null && (seq - rec.first_seq) % rec.record_every !== 0) return
   // In the background the video stands still: no picture is better than an old one.
   if (document.hidden) return
-  lastSeq = seq
   const vw = video.videoWidth, vh = video.videoHeight
   const long = Math.max(vw, vh)
   const now = Date.now()
+  if (phone && (waiting.phone || now - lastPhone < PHONE_EVERY)) return
+  if (phone) {
+    lastPhoneSeq = seq
+    lastPhone = now
+  } else lastSeq = seq
   const big = long <= 1280 || now - lastBig >= BIG_EVERY
-  const lane: Lane = !waiting.full && big && (long <= SMALL || waiting.small < BUSY) ? 'full' : 'small'
+  const lane: Lane = phone ? 'phone' : !waiting.full && big && (long <= SMALL || waiting.small < BUSY) ? 'full' : 'small'
   if (waiting[lane] >= MAX_WAITING) return
   if (lane === 'full') lastBig = now
-  const scale = lane === 'full' ? 1 : Math.min(1, (waiting.small >= PILED ? TINY : SMALL) / long)
+  const scale = lane === 'small' ? Math.min(1, (waiting.small >= PILED ? TINY : SMALL) / long) : 1
   const w = Math.round(vw * scale), h = Math.round(vh * scale)
   // cam = A·view + b and view = V·sensor + v  →  cam = (A∘V)·sensor.
   const s = compose({ M: ov.A, m: ov.b }, uvAffine(o))
   const t = [...s.M, ...s.m].map((x) => x.toFixed(6)).join(',')
   const q = new URLSearchParams({ seq: String(seq), width: String(w), height: String(h), t, mode: ov.mode, strength: ov.strength.toFixed(3) })
+  if (phone) q.set('stream', 'phone')
   const url = new URL(`/api/session/camera?${q}`, location.href).href
-  const quality = lane === 'full' ? 0.85 : 0.75
+  const quality = lane === 'small' ? 0.75 : lane === 'phone' ? 0.9 : 0.85
   waiting[lane]++
   const failed = (e: unknown) => done({ lane, status: 0, stored: false, error: (e as Error).message })
   if (useWorkers) {
@@ -165,8 +186,11 @@ export interface CameraPic {
 }
 
 /** Index of the camera pictures of a session by frame sequence number; null when there are none. */
-export async function loadCameraIndex(id: string): Promise<Map<number, CameraPic> | null> {
-  const text = await store.mediaText(id, 'camera.jsonl')
+/** The picture streams of a session: under the thermal image, and the phone's besides a FLIR ONE. */
+export type PicStream = 'camera' | 'phone'
+
+export async function loadCameraIndex(id: string, stream: PicStream = 'camera'): Promise<Map<number, CameraPic> | null> {
+  const text = await store.mediaText(id, `${stream}.jsonl`)
   if (text === null) return null
   const map = new Map<number, CameraPic>()
   for (const line of text.split('\n')) {
@@ -181,9 +205,13 @@ export async function loadCameraIndex(id: string): Promise<Map<number, CameraPic
 }
 
 /** The picture itself (one Range request out of camera.mjpg). */
-export async function loadCameraPic(id: string, p: CameraPic): Promise<ImageBitmap> {
-  const blob = new Blob([await store.mediaSlice(id, 'camera.mjpg', p.off, p.len)], { type: 'image/jpeg' })
-  return createImageBitmap(blob)
+export async function loadCameraPic(id: string, p: CameraPic, stream: PicStream = 'camera'): Promise<ImageBitmap> {
+  return createImageBitmap(await loadCameraBlob(id, p, stream))
+}
+
+/** The picture as a JPEG file (e.g. to open it in full size). */
+export async function loadCameraBlob(id: string, p: CameraPic, stream: PicStream = 'camera'): Promise<Blob> {
+  return new Blob([await store.mediaSlice(id, `${stream}.mjpg`, p.off, p.len)], { type: 'image/jpeg' })
 }
 
 /** Overlay for the renderer in view coordinates of orientation o. */

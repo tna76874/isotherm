@@ -33,6 +33,9 @@ class ServerService : Service() {
         const val PORT = 8080
         const val VID = 0x0bda
         const val PID = 0x5830
+        /** FLIR ONE: vendor interfaces, read by the server over the same descriptor. */
+        const val FLIR_VID = 0x09cb
+        const val FLIR_PID = 0x1996
         const val ACTION_QUIT = "io.github.tna76874.isotherm.QUIT"
         const val ACTION_USB_PERMISSION = "io.github.tna76874.isotherm.USB_PERMISSION"
         private const val CHANNEL = "server"
@@ -47,7 +50,8 @@ class ServerService : Service() {
         var storageDir: String? = null
             private set
 
-        fun isCamera(d: UsbDevice?) = d != null && d.vendorId == VID && d.productId == PID
+        fun isCamera(d: UsbDevice?) = d != null &&
+            ((d.vendorId == VID && d.productId == PID) || (d.vendorId == FLIR_VID && d.productId == FLIR_PID))
 
         /** The running service (same process as the activity), for the sound track. */
         @Volatile
