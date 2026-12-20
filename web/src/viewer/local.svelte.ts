@@ -104,6 +104,7 @@ export const localStore: Store = {
     const m = await readMeta(id)
     if (patch.name !== undefined) m.name = patch.name.trim() || 'Messung'
     if (patch.notes !== undefined) m.notes = patch.notes
+    if (patch.projects !== undefined) m.projects = patch.projects
     await ask({ op: 'write', id, name: 'session.json', text: JSON.stringify(m, null, 2) })
     return m
   },

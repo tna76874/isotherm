@@ -365,6 +365,15 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
     if !meta.notes.trim().is_empty() {
         let _ = writeln!(s, "\nNotes: {}", meta.notes.trim());
     }
+    if let Some(d) = &meta.device {
+        let by = if d.operator.is_empty() { String::new() } else { format!(" by {}", d.operator) };
+        let model = d.model.as_deref().map(|m| format!(", {m}")).unwrap_or_default();
+        let _ = writeln!(s, "\nRecorded{by} on device „{}“ ({}{model}, Isotherm {}, device id {}).", d.name, d.os, d.app, d.id);
+    }
+    if !meta.projects.is_empty() {
+        let names: Vec<&str> = meta.projects.iter().map(|p| if p.name.is_empty() { p.id.as_str() } else { p.name.as_str() }).collect();
+        let _ = writeln!(s, "\nProjects: {}.", names.join(", "));
+    }
     let mut facts = Vec::new();
     if let Some((lo, hi)) = sum.floors {
         facts.push(if lo == hi { "stayed on one floor (from air pressure)".to_string() } else { format!("floors {lo} to {hi} relative to the start (from air pressure)") });
@@ -401,7 +410,7 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
     let files: &[(&str, &str)] = &[
         ("summary.md", "**The short version** (German): what was said, read and marked, in order of time, with temperatures."),
         ("frames.csv", "**Start here.** One row per thermal frame with everything known about that moment (columns below). Join with other files by `seq` or `time_ms`."),
-        ("session.json", "Metadata: name, notes, start/end, `record_every`, halo corrections (`flatfields`), `orientation` (how the image was shown, from frame `from_seq` on)."),
+        ("session.json", "Metadata: name, notes, start/end, recording `device` (id, name, person, system, app version), `projects`, `record_every`, halo corrections (`flatfields`), `orientation` (how the image was shown, from frame `from_seq` on)."),
         ("frames.isr", "The thermal frames: raw 16-bit values, °C = raw / 64 − 273.15. Read with `isotherm export` (NumPy/CSV) or the Isotherm viewer."),
         ("markers.jsonl", "Markers set while measuring: places (`kind` \"location\"), marks, photos, sound tracks (`kind` \"voice\" with `audio`, `duration_ms`). `seq` = last frame before it."),
         ("motion.csv", "Every sensor reading: `time_ms,sensor,v0..v4,accuracy`. Sensors, units and value meaning: `sensors.json`."),

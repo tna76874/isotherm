@@ -239,6 +239,13 @@ fn setup(tag: &str) -> Setup {
     let data = std::env::temp_dir().join(format!("isotherm-nc-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&data);
     fs::create_dir_all(session::sessions_dir(&data)).unwrap();
+    let (fake, url) = fake_server();
+    let cloud = Arc::new(Cloud::new(Shared::new(data.clone()), data.clone(), 1000));
+    Setup { fake, cloud, data, url, _one: Some(one) }
+}
+
+/// Another imitated Nextcloud.
+fn fake_server() -> (F, String) {
     let fake: F = Arc::default();
     let app = Router::new().fallback(serve).layer(axum::extract::DefaultBodyLimit::disable()).with_state(fake.clone());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -249,17 +256,24 @@ fn setup(tag: &str) -> Setup {
             axum::serve(l, app).await.unwrap();
         })
     });
-    let url = format!("http://{}", rx.recv().unwrap());
-    let cloud = Arc::new(Cloud::new(Shared::new(data.clone()), data.clone(), 1000));
-    Setup { fake, cloud, data, url, _one: Some(one) }
+    (fake, format!("http://{}", rx.recv().unwrap()))
 }
 
 impl Setup {
     fn link(&self) {
-        self.cloud.link(parse_code(&format!("nc://login/user:anna@example.org&password:{PW}&server:{}", self.url)).unwrap()).unwrap();
-        self.cloud.client().unwrap().make_folder("Messungen/Haus ä").unwrap();
-        self.cloud.inner.lock().unwrap().settings.folder = Some("Messungen/Haus ä".into());
+        let host = self.cloud.link(parse_code(&format!("nc://login/user:anna@example.org&password:{PW}&server:{}", self.url)).unwrap()).unwrap();
+        self.cloud.save_endpoint("", "", &host, "Messungen/Haus ä").unwrap();
         self.log();
+    }
+    /// The first account.
+    fn client(&self) -> Client {
+        let host = self.cloud.inner.lock().unwrap().settings.hosts[0].id.clone();
+        self.cloud.client(&host).unwrap()
+    }
+    /// What is known of a measurement in the first endpoint.
+    fn known(&self, id: &str, f: impl FnOnce(&mut SyncedSession)) {
+        let mut i = self.cloud.inner.lock().unwrap();
+        f(i.synced.values_mut().next().unwrap().sessions.get_mut(id).unwrap());
     }
     /// Another device with the same folder.
     fn second(&self, tag: &str) -> Setup {
@@ -295,9 +309,18 @@ impl Setup {
         fs::write(d.join("leer.txt"), "").unwrap();
         d
     }
+    /// Compares every endpoint; the first error.
     fn pass(&self) -> Res<()> {
-        let (c, folder) = self.cloud.job().expect("ready");
-        self.cloud.pass(&c, &folder, self.cloud.epoch.load(Ordering::Relaxed))
+        let jobs = self.cloud.jobs();
+        assert!(!jobs.is_empty(), "ready");
+        let mut res = Ok(());
+        for j in jobs {
+            let r = self.cloud.pass(&j, self.cloud.epoch.load(Ordering::Relaxed));
+            if res.is_ok() {
+                res = r;
+            }
+        }
+        res
     }
     fn there(&self, path: &str) -> Option<Vec<u8>> {
         self.fake.lock().unwrap().files.get(&format!("Messungen/Haus ä/{path}")).and_then(|f| f.0.clone())
@@ -335,7 +358,7 @@ fn uploads_once_and_then_only_changes() {
     assert_eq!(s.puts(), 2, "the file and the checksums");
     s.complete("2026-01-01_120000");
     // What was uploaded is lost (or everything is compared again): nothing goes twice.
-    s.cloud.inner.lock().unwrap().synced = Synced::default();
+    s.cloud.inner.lock().unwrap().synced.clear();
     s.pass().unwrap();
     assert_eq!(s.puts(), 0);
 }
@@ -389,9 +412,9 @@ fn problems_are_told_apart() {
     assert!(matches!(s.pass(), Err(Fail::Auth)));
     s.fake.lock().unwrap().revoked = false;
     // Changed settings stop a running upload.
-    let (c, folder) = s.cloud.job().unwrap();
+    let j = s.cloud.jobs().remove(0);
     s.cloud.poke();
-    assert!(matches!(s.cloud.pass(&c, &folder, 0), Err(Fail::Cancelled)));
+    assert!(matches!(s.cloud.pass(&j, 0), Err(Fail::Cancelled)));
     s.pass().unwrap();
     s.complete("a");
 }
@@ -403,32 +426,33 @@ fn login_in_the_browser_and_by_code() {
     let l = s.cloud.begin_login(&format!("{}/index.php/apps/files/?dir=/", s.url)).unwrap();
     assert!(l.url.contains("/login/v2/flow/"));
     let end = Instant::now() + Duration::from_secs(15);
-    while s.cloud.info()["account"].is_null() {
+    while s.cloud.info()["hosts"] == json!([]) {
         assert!(Instant::now() < end, "{}", s.cloud.info());
         std::thread::sleep(Duration::from_millis(50));
     }
     let info = s.cloud.info();
-    assert_eq!(info["account"]["user"], "anna@example.org");
+    assert_eq!(info["hosts"][0]["user"], "anna@example.org");
     assert!(!info.to_string().contains(PW), "the password stays here");
-    assert!(info["folder"].is_null() && s.cloud.job().is_none(), "nothing happens without a folder");
-    assert_eq!(s.cloud.client().unwrap().acc.uid, "anna k");
+    assert!(info["endpoints"] == json!([]) && s.cloud.jobs().is_empty(), "nothing happens without a folder");
+    assert_eq!(s.client().acc.uid, "anna k");
     // Kept over a restart, for this user only.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(s.data.join("nextcloud.json")).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    assert!(Cloud::new(Shared::new(s.data.clone()), s.data.clone(), 1).client().is_ok());
-    let c = s.cloud.client().unwrap();
+    assert_eq!(Cloud::new(Shared::new(s.data.clone()), s.data.clone(), 1).info()["hosts"][0]["user"], "anna@example.org");
+    let c = s.client();
     c.make_folder("Haus/EG").unwrap();
     c.make_folder("Haus/EG").unwrap();
     assert_eq!(list_folders(&c, "").unwrap(), json!({ "path": "", "folders": ["Haus"] }));
     assert_eq!(list_folders(&c, "Haus").unwrap()["folders"], json!(["EG"]));
-    s.cloud.disconnect().unwrap();
-    assert!(s.fake.lock().unwrap().revoked && s.cloud.client().is_err());
+    let host = s.cloud.inner.lock().unwrap().settings.hosts[0].id.clone();
+    s.cloud.remove_host(&host).unwrap();
+    assert!(s.fake.lock().unwrap().revoked && s.cloud.client(&host).is_err());
     s.fake.lock().unwrap().revoked = false;
     s.cloud.link(parse_code(&format!("nc://onetime-login/user:anna@example.org&password:once&server:{}", s.url)).unwrap()).unwrap();
-    assert_eq!(s.cloud.client().unwrap().acc.password, PW);
+    assert_eq!(s.client().acc.password, PW);
     assert!(s.cloud.link(parse_code(&format!("nc://login/user:x&password:y&server:{}", s.url)).unwrap()).is_err());
 }
 
@@ -438,9 +462,9 @@ fn the_uploader_runs_by_itself_and_not_over_mobile_data() {
     s.link();
     s.session("a", 1, 3000);
     set_metered(true);
-    assert!(s.cloud.job().is_none());
+    assert!(s.cloud.jobs().is_empty());
     s.cloud.inner.lock().unwrap().now = true;
-    assert!(s.cloud.job().is_none(), "not by hand either");
+    assert!(s.cloud.jobs().is_empty(), "not by hand either");
     let c = s.cloud.clone();
     let t = std::thread::spawn(move || c.run());
     std::thread::sleep(Duration::from_millis(300));
@@ -553,11 +577,11 @@ fn only_in_the_cloud_and_back() {
     let c = &s.cloud.info()["cloud"][0];
     assert_eq!((c["id"].as_str(), c["name"].as_str(), c["wanted"].as_bool()), (Some("m"), Some("Küche"), Some(false)));
     // Comparing everything again keeps that decision.
-    s.cloud.inner.lock().unwrap().synced.sessions.get_mut("m").unwrap().files.clear();
+    s.known("m", |k| k.files.clear());
     s.pass().unwrap();
     assert!(s.list().is_empty());
     // Wanted again; the download breaks off and goes on where it was.
-    s.cloud.inner.lock().unwrap().synced.sessions.get_mut("m").unwrap().place = Place::Wanted;
+    s.known("m", |k| k.place = Place::Wanted);
     s.fake.lock().unwrap().cut = Some("frames.isr");
     assert!(matches!(s.pass(), Err(Fail::Net(_))));
     assert!(s.list().is_empty(), "nothing half finished in the list");
@@ -631,7 +655,7 @@ fn hostile_names_stay_outside() {
 
 /// The checksums there are those of the files there.
 fn sums_fit(s: &Setup, id: &str) {
-    let c = s.cloud.client().unwrap();
+    let c = s.client();
     let sums = c.sums(&format!("Messungen/Haus ä/{id}")).unwrap();
     let prefix = format!("Messungen/Haus ä/{id}/");
     let f = s.fake.lock().unwrap();
@@ -660,7 +684,7 @@ fn a_damaged_upload_is_noticed_and_repeated() {
     sums_fit(&s, "m");
     // A damaged copy that is found when everything is compared again: the good one goes up.
     s.fake.lock().unwrap().files.get_mut("Messungen/Haus ä/m/frames.isr").unwrap().0.as_mut().unwrap()[7] ^= 1;
-    s.cloud.inner.lock().unwrap().synced = Synced::default();
+    s.cloud.inner.lock().unwrap().synced.clear();
     s.pass().unwrap();
     s.complete("m");
     // The other way round: the one here is damaged.
@@ -688,7 +712,7 @@ fn a_damaged_download_is_not_taken() {
     // Damaged there: not taken, and not fetched over and over.
     b.cloud.evict("m").unwrap();
     a.fake.lock().unwrap().files.get_mut("Messungen/Haus ä/m/frames.isr").unwrap().0.as_mut().unwrap()[7] ^= 1;
-    b.cloud.inner.lock().unwrap().synced.sessions.get_mut("m").unwrap().place = Place::Wanted;
+    b.known("m", |k| k.place = Place::Wanted);
     assert!(matches!(b.pass(), Err(Fail::Damaged(_))));
     assert!(b.list().is_empty());
     b.log();
@@ -718,4 +742,167 @@ fn proves_the_copy_before_deleting_also_with_an_old_server() {
     s.fake.lock().unwrap().files.get_mut("Messungen/Haus ä/m/frames.isr").unwrap().0.as_mut().unwrap()[0] ^= 1;
     s.cloud.evict("m").unwrap();
     assert!(!s.dir("m").exists());
+}
+
+impl Setup {
+    fn host(&self) -> String {
+        self.cloud.inner.lock().unwrap().settings.hosts[0].id.clone()
+    }
+    fn in_projects(&self, id: &str, projects: &[&str]) {
+        let p: Vec<ProjectRef> = projects.iter().map(|p| ProjectRef { id: p.to_string(), name: format!("Projekt {p}") }).collect();
+        // Later than the upload before, as when edited by hand.
+        session::update_meta(&self.dir(id), None, None, Some(&p)).unwrap();
+        let t = UNIX_EPOCH + Duration::from_secs(now_ms() / 1000 + 5);
+        File::options().append(true).open(self.dir(id).join("session.json")).unwrap().set_modified(t).unwrap();
+    }
+    fn at(&self, path: &str) -> Option<Vec<u8>> {
+        self.fake.lock().unwrap().files.get(path).and_then(|f| f.0.clone())
+    }
+    /// A project with a fixed id, as if made on another device.
+    fn project(&self, id: &str, endpoint: &str) {
+        self.cloud.change(|s, _| {
+            s.projects.push(Project { id: id.into(), name: format!("Projekt {id}"), endpoint: endpoint.into() });
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn projects_go_to_their_endpoints() {
+    let s = setup("projects");
+    s.link();
+    let host = s.host();
+    let a = s.cloud.inner.lock().unwrap().settings.default.clone().unwrap();
+    let b = s.cloud.save_endpoint("", "Kunde B", &host, "Kunden/B").unwrap();
+    s.project("p", &b);
+    s.project("q", &a);
+    s.session("m1", 1, 10);
+    s.session("m2", 2, 20);
+    s.in_projects("m2", &["p"]);
+    s.session("m3", 3, 30);
+    s.in_projects("m3", &["p", "q"]);
+    s.pass().unwrap();
+    assert!(s.there("m1/frames.isr").is_some() && s.at("Kunden/B/m1/session.json").is_none(), "no project: the default endpoint");
+    assert!(s.at("Kunden/B/m2/frames.isr").is_some() && s.there("m2/session.json").is_none(), "only where its project is");
+    assert!(s.at("Kunden/B/m3/frames.isr").is_some() && s.there("m3/frames.isr").is_some(), "in both");
+    let info = s.cloud.info();
+    assert_eq!(info["synced"], json!(["m1", "m2", "m3"]));
+    assert_eq!(info["places"]["m3"].as_array().unwrap().len(), 2);
+    // Another project now: it goes there as well; the copy where it was stays.
+    s.in_projects("m1", &["p"]);
+    s.pass().unwrap();
+    assert!(s.at("Kunden/B/m1/frames.isr").is_some() && s.there("m1/frames.isr").is_some());
+    // Safe in every place it belongs in, then it may go from here.
+    s.edit("m3", "analysis.json", "x", 0);
+    assert!(s.cloud.evict("m3").is_err());
+    s.pass().unwrap();
+    s.cloud.evict("m3").unwrap();
+    s.pass().unwrap();
+    let c = &s.cloud.info()["cloud"][0];
+    assert_eq!((c["id"].as_str(), c["endpoints"].as_array().unwrap().len()), (Some("m3"), 2), "listed once");
+    // An endpoint goes away: its projects go to the default one.
+    s.cloud.remove_endpoint(&b).unwrap();
+    assert!(s.cloud.inner.lock().unwrap().settings.projects.iter().all(|p| p.endpoint == a));
+    assert_eq!(s.cloud.jobs().len(), 1);
+}
+
+#[test]
+fn another_device_takes_over_the_projects() {
+    let a = setup("adopt-a");
+    a.link();
+    let b_ep = a.cloud.save_endpoint("", "", &a.host(), "Kunden/B").unwrap();
+    a.project("haus-mueller-1234", &b_ep);
+    a.session("m", 1, 40);
+    a.in_projects("m", &["haus-mueller-1234"]);
+    a.pass().unwrap();
+    // The other device knows the folder, not the project.
+    let b = a.second("adopt-b");
+    let ep = b.cloud.save_endpoint("", "Kunde B", &b.host(), "Kunden/B").unwrap();
+    b.pass().unwrap();
+    assert_eq!(b.list(), ["m"]);
+    let p = b.cloud.info()["projects"].clone();
+    assert_eq!(p, json!([{ "id": "haus-mueller-1234", "name": "Projekt haus-mueller-1234", "endpoint": ep }]));
+    // Changes there go back to where it came from.
+    b.edit("m", "analysis.json", "from b", 0);
+    b.pass().unwrap();
+    assert_eq!(b.at("Kunden/B/m/analysis.json").unwrap(), b"from b");
+}
+
+#[test]
+fn several_servers() {
+    let one = setup("servers-1");
+    one.link();
+    let (fake2, url2) = fake_server();
+    let at2 = |p: &str| fake2.lock().unwrap().files.get(p).and_then(|f| f.0.clone());
+    let host2 = one.cloud.link(parse_code(&format!("nc://login/user:anna@example.org&password:{PW}&server:{url2}")).unwrap()).unwrap();
+    assert_eq!(one.cloud.info()["hosts"].as_array().unwrap().len(), 2, "same user, other server: another account");
+    let ep2 = one.cloud.save_endpoint("", "", &host2, "Firma").unwrap();
+    one.project("p", &ep2);
+    one.session("m", 1, 10);
+    one.in_projects("m", &["p"]);
+    one.session("n", 2, 10);
+    one.pass().unwrap();
+    assert!(at2("Firma/m/frames.isr").is_some() && one.there("m/session.json").is_none());
+    assert!(one.there("n/frames.isr").is_some() && at2("Firma/n/session.json").is_none());
+    // One server refuses: the other goes on, and the account is marked.
+    fake2.lock().unwrap().revoked = true;
+    one.edit("m", "analysis.json", "x", 0);
+    one.edit("n", "analysis.json", "y", 0);
+    assert!(matches!(one.pass(), Err(Fail::Auth)));
+    assert_eq!(one.there("n/analysis.json").unwrap(), b"y");
+    let c = one.cloud.clone();
+    c.inner.lock().unwrap().locked.insert(host2.clone());
+    let info = c.info();
+    assert!(info["locked_out"] == true && info["hosts"][1]["locked"] == true);
+    assert_eq!(c.jobs().len(), 1);
+    // Removing the account takes its endpoints along; the project goes to the default one.
+    c.remove_host(&host2).unwrap();
+    let info = c.info();
+    assert_eq!((info["hosts"].as_array().unwrap().len(), info["endpoints"].as_array().unwrap().len()), (1, 1));
+    assert_eq!(info["projects"][0]["endpoint"], info["default"]);
+}
+
+#[test]
+fn settings_of_earlier_versions() {
+    let s = setup("migrate");
+    s.link();
+    s.session("m", 1, 3000);
+    s.pass().unwrap();
+    // As version 0.2.5 kept it.
+    let (host, synced) = {
+        let i = s.cloud.inner.lock().unwrap();
+        (i.settings.hosts[0].acc.clone(), i.synced.values().next().unwrap().clone())
+    };
+    fs::write(s.data.join("nextcloud.json"), serde_json::to_vec(&json!({ "account": host, "folder": "Messungen/Haus ä", "auto": true, "wifi_only": false, "download": true })).unwrap()).unwrap();
+    fs::write(s.data.join("nextcloud-sync.json"), serde_json::to_vec(&synced).unwrap()).unwrap();
+    let c = Arc::new(Cloud::new(Shared::new(s.data.clone()), s.data.clone(), 1000));
+    let info = c.info();
+    assert_eq!(info["endpoints"][0]["folder"], "Messungen/Haus ä");
+    assert_eq!(info["default"], info["endpoints"][0]["id"]);
+    assert_eq!(info["wifi_only"], false);
+    assert_eq!(info["synced"], json!(["m"]), "what was uploaded stays uploaded");
+    let mut s = s;
+    s.cloud = c;
+    s.log();
+    s.pass().unwrap();
+    assert_eq!(s.puts(), 0);
+    // Kept in the new form.
+    let saved: Value = serde_json::from_slice(&fs::read(s.data.join("nextcloud.json")).unwrap()).unwrap();
+    assert!(saved.get("account").is_none() && saved["hosts"][0]["uid"] == "anna k");
+}
+
+#[test]
+fn the_device_and_its_projects_in_the_measurement() {
+    let s = setup("device");
+    s.link();
+    let ep = s.cloud.inner.lock().unwrap().settings.default.clone().unwrap();
+    let p = s.cloud.save_project("", "Haus Müller", &ep).unwrap();
+    assert!(p.starts_with("haus-mueller-"), "{p}");
+    s.cloud.shared.device.update(|d| d.projects = vec![ProjectRef { id: p.clone(), name: "Haus Müller".into() }]).unwrap();
+    s.cloud.save_project(&p, "Haus Müller-Lüdenscheidt", &ep).unwrap();
+    assert_eq!(s.cloud.shared.device.get().projects[0].name, "Haus Müller-Lüdenscheidt", "renamed for new measurements too");
+    assert!(s.cloud.save_project("", " ", &ep).is_err() && s.cloud.save_project("", "x", "nowhere").is_err());
+    s.cloud.remove_project(&p).unwrap();
+    assert!(s.cloud.shared.device.get().projects.is_empty());
 }

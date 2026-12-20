@@ -2,7 +2,8 @@
   import { isClient } from './remote.svelte'
   import Export from './Export.svelte'
   import Nextcloud from './Nextcloud.svelte'
-  import { cloud, cloudAvailable, cloudReady, cloudText, evict, fetchSession, loadCloud } from './nextcloud.svelte'
+  import { cloud, cloudAvailable, cloudReady, cloudText, endpointName, evict, fetchSession, loadCloud, projectName, syncNow } from './nextcloud.svelte'
+  import ProjectPicker from './ProjectPicker.svelte'
   import { gather } from './importfiles'
   import { inAndroidApp } from './save'
   import CopyError from './CopyError.svelte'
@@ -18,7 +19,7 @@
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
   import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
-  import { api, importSession, store, offline, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { api, importSession, store, offline, type ProjectRef, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
@@ -103,17 +104,27 @@
     }
   }
   const recordingId = $derived(server.status?.recording?.id ?? null)
+  /** Project names, who and where: also found by the search. */
+  const inProjects = (p: ProjectRef[] | undefined, q: string) => (p ?? []).some((x) => projectName(x).toLowerCase().includes(q))
   const shown = $derived(
     sessions.filter((s) => {
       const q = filter.trim().toLowerCase()
-      return !q || s.name.toLowerCase().includes(q) || s.notes.toLowerCase().includes(q) || s.id.includes(q)
+      const who = `${s.device?.name ?? ''} ${s.device?.operator ?? ''}`.toLowerCase()
+      return !q || s.name.toLowerCase().includes(q) || s.notes.toLowerCase().includes(q) || s.id.includes(q) || inProjects(s.projects, q) || who.includes(q)
     }),
   )
+  const projectsText = (p: ProjectRef[] | undefined) => (p ?? []).map(projectName).join(', ')
+  /** Where a measurement is in the Nextcloud, for a tooltip. */
+  const placesText = (id: string) => {
+    const st = cloud.state
+    const eps = st?.places[id] ?? []
+    return st && eps.length ? `In der Nextcloud: ${eps.map((e) => endpointName(st, e)).join(', ')}` : 'Auch in der Nextcloud'
+  }
   /** Measurements that are only in the cloud, in between the others. */
   const listed = $derived.by(() => {
     const here = new Set(sessions.map((s) => s.id))
     const q = filter.trim().toLowerCase()
-    const away = cloudReady() ? cloud.state!.cloud.filter((c) => !here.has(c.id) && (!q || c.name.toLowerCase().includes(q) || c.id.includes(q))) : []
+    const away = cloudReady() ? cloud.state!.cloud.filter((c) => !here.has(c.id) && (!q || c.name.toLowerCase().includes(q) || c.id.includes(q) || inProjects(c.projects, q))) : []
     return [...shown.map((s) => ({ s, c: null })), ...away.map((c) => ({ s: null, c }))].sort((a, b) => (b.s ?? b.c)!.started_ms - (a.s ?? a.c)!.started_ms)
   })
   const totalBytes = $derived(sessions.reduce((a, s) => a + s.bytes, 0))
@@ -789,6 +800,18 @@
       loadError = (e as Error).message
     }
   }
+  let editProjects = $state(false)
+  async function saveProjects(projects: ProjectRef[]) {
+    if (!meta) return
+    try {
+      meta = { ...meta, ...(await api.updateSession(meta.id, { projects })) }
+      loadSessions()
+      // Goes to the endpoints of its projects now.
+      if (cloudAvailable() && cloudReady()) syncNow()
+    } catch (e) {
+      loadError = (e as Error).message
+    }
+  }
   async function remove() {
     if (!meta) return
     const size = `Messung „${meta.name}“ (${fmtBytes(meta.bytes)})`
@@ -904,7 +927,8 @@
             <button onclick={() => onselect(s.id)}>
               <b>{s.name}{#if s.id === recordingId}<span class="live-dot" title="Wird gerade aufgenommen"></span>{/if}</b>
               <span>{fmtDate(s.started_ms)} · {s.ended_ms ? fmtDuration(s.ended_ms - s.started_ms) : s.id === recordingId ? 'läuft' : 'abgebrochen'}</span>
-              <span>{s.frames.toLocaleString('de-DE')} Bilder · {fmtBytes(s.bytes)}{s.markers ? ` · ${s.markers} Markierungen` : ''}{#if synced.has(s.id)}<i class="in-cloud" title="Auch in der Nextcloud">{' · ☁ ✓'}</i>{/if}</span>
+              <span>{s.frames.toLocaleString('de-DE')} Bilder · {fmtBytes(s.bytes)}{s.markers ? ` · ${s.markers} Markierungen` : ''}{#if synced.has(s.id)}<i class="in-cloud" title={placesText(s.id)}>{' · ☁ ✓'}</i>{/if}</span>
+              {#if s.projects?.length}<span class="proj">▣ {projectsText(s.projects)}</span>{/if}
             </button>
           </li>
         {:else if c}
@@ -913,6 +937,7 @@
             <button onclick={() => fetchSession(c.id)} disabled={c.wanted} title="Aus der Nextcloud auf dieses Gerät laden">
               <b>☁ {c.name}</b>
               <span>{fmtDate(c.started_ms)}{c.ended_ms ? ` · ${fmtDuration(c.ended_ms - c.started_ms)}` : ''} · {fmtBytes(c.bytes)}</span>
+              {#if c.projects?.length}<span class="proj">▣ {projectsText(c.projects)}</span>{/if}
               <span class="get"
                 >{now ? `Wird geladen … ${Math.floor((now.done / (now.total || 1)) * 100)} %` : !c.wanted ? '⤓ Auf dieses Gerät laden' : cloud.state?.waiting_wifi ? 'Wartet auf WLAN' : cloud.state?.no_space ? 'Zu wenig Platz auf dem Gerät' : 'Wird gleich geladen'}</span
               >
@@ -953,8 +978,26 @@
         <span>{frames.toLocaleString('de-DE')} Bilder{meta.record_every > 1 ? ` (jedes ${meta.record_every}.)` : ''}</span>
         <span>{fmtBytes(meta.bytes)}</span>
         {#if meta.flatfields?.length}<span>Halo-Korrektur aufgezeichnet</span>{/if}
+        {#if meta.device}
+          <span title={`Aufgenommen mit ${meta.device.name}${meta.device.model ? ` (${meta.device.model})` : ''}, ${meta.device.os}, Isotherm ${meta.device.app}\nGeräte-ID ${meta.device.id}`}
+            >📱 {meta.device.name}{meta.device.operator ? ` · ${meta.device.operator}` : ''}</span
+          >
+        {/if}
         {#if isRecording}<span class="warn">wird noch aufgenommen</span>{/if}
       </div>
+      <div class="facts projects-row">
+        {#if meta.projects?.length}
+          {#each meta.projects as p (p.id)}<span class="chip">▣ {projectName(p)}</span>{/each}
+        {:else if cloudAvailable() || isClient()}
+          <span>Kein Projekt</span>
+        {/if}
+        {#if !offline()}<button class="link-btn" onclick={() => (editProjects = !editProjects)}>{editProjects ? 'fertig' : meta.projects?.length ? 'Projekte ändern' : 'Projekt zuordnen'}</button>{/if}
+      </div>
+      {#if editProjects}
+        <div class="project-edit">
+          <ProjectPicker value={meta.projects ?? []} onchange={saveProjects} />
+        </div>
+      {/if}
 
       {#if frames === 0}
         <div class="placeholder">Diese Messung enthält keine Bilder.</div>
@@ -1344,6 +1387,25 @@
   .in-cloud {
     font-style: normal;
     color: #7bd88f;
+  }
+  .list .proj {
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .projects-row {
+    margin-top: 0;
+    align-items: center;
+  }
+  .chip {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0 8px;
+  }
+  .project-edit {
+    max-width: 420px;
+    font-size: 14px;
   }
   .list li.away button {
     opacity: 0.8;

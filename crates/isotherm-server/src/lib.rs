@@ -7,6 +7,7 @@ pub mod archive;
 pub mod capture;
 pub mod cli;
 pub mod derive;
+pub mod device;
 pub mod export;
 pub mod launch;
 pub mod logbuf;
@@ -73,7 +74,9 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(session::sessions_dir(&opts.data))?;
-    let shared = Shared::new(opts.data.clone());
+    let private = opts.private.clone().unwrap_or(opts.data.clone());
+    let mut shared = Shared::new(opts.data.clone());
+    shared.device = std::sync::Arc::new(device::Store::load(&private));
     capture::spawn(opts.source, shared.clone());
 
     let app = Router::new()
@@ -83,7 +86,7 @@ pub async fn serve(
     let remote = remote::Remote::new(listener.local_addr()?.ip().is_loopback());
     let app = remote.attach(app);
     // After that: other devices in the network do not get at the Nextcloud.
-    let cloud = nextcloud::Cloud::start(shared.clone(), opts.private.unwrap_or(opts.data));
+    let cloud = nextcloud::Cloud::start(shared.clone(), private);
     let app = app.merge(nextcloud::routes(cloud.clone()));
     let watch = tokio::spawn(storage::watch(shared.clone()));
 

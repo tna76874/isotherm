@@ -17,10 +17,17 @@
 //!   fetched again. Deleted in the cloud: stays here. Only a sound track that
 //!   is deleted here (after transcribing) is deleted there too.
 //!
-//! The login is kept in `nextcloud.json`, readable for this user only; what
-//! has been uploaded in `nextcloud-sync.json`.
+//! Several accounts ("hosts", on one or more servers) and several folders in
+//! them ("endpoints") can be set up. A measurement goes to the endpoints of
+//! its projects (each project has exactly one); a measurement in no project
+//! goes to the default endpoint. Once a measurement came from an endpoint, it
+//! is kept in step with it as well. Projects of measurements that come from
+//! another device are taken over with the endpoint they were found in.
+//!
+//! The logins, endpoints and projects are kept in `nextcloud.json`, readable
+//! for this user only; what has been uploaded in `nextcloud-sync.json`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -43,7 +50,7 @@ use ureq::http;
 use crate::api::{err, recording_id};
 use crate::archive;
 use crate::capture::{now_ms, Shared};
-use crate::session;
+use crate::session::{self, ProjectRef};
 
 /// Larger files go in pieces of this size (Nextcloud: 5 MB to 5 GB, at most 10000).
 const CHUNK: u64 = 10 << 20;
@@ -252,6 +259,33 @@ struct Account {
     /// The account's name in WebDAV paths.
     uid: String,
     password: String,
+}
+
+/// An account in a Nextcloud.
+#[derive(Clone, Serialize, Deserialize)]
+struct Host {
+    id: String,
+    #[serde(flatten)]
+    acc: Account,
+}
+
+/// A folder in one account, where measurements are kept.
+#[derive(Clone, Serialize, Deserialize)]
+struct Endpoint {
+    id: String,
+    name: String,
+    host: String,
+    folder: String,
+}
+
+/// Measurements that belong together; they go to the project's endpoint.
+#[derive(Clone, Serialize, Deserialize)]
+struct Project {
+    id: String,
+    name: String,
+    /// Empty: none any more (its endpoint was removed).
+    #[serde(default)]
+    endpoint: String,
 }
 
 /// One entry of a folder listing.
@@ -505,24 +539,85 @@ fn parse_list(xml: &str) -> Res<Vec<Entry>> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
-    account: Option<Account>,
-    /// Chosen by the user; nothing is uploaded before.
-    folder: Option<String>,
+    hosts: Vec<Host>,
+    endpoints: Vec<Endpoint>,
+    projects: Vec<Project>,
+    /// For measurements in no project.
+    default: Option<String>,
     auto: bool,
     /// Not over mobile data.
     wifi_only: bool,
     /// New measurements in the cloud come to this device by themselves.
     download: bool,
+    /// Up to version 0.2.5: one account and one folder.
+    #[serde(skip_serializing)]
+    account: Option<Account>,
+    #[serde(skip_serializing)]
+    folder: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { account: None, folder: None, auto: true, wifi_only: true, download: true }
+        Self { hosts: Vec::new(), endpoints: Vec::new(), projects: Vec::new(), default: None, auto: true, wifi_only: true, download: true, account: None, folder: None }
     }
 }
 
-/// What is known of both sides, for one account and folder.
+impl Settings {
+    /// The one account and folder of earlier versions as host and default
+    /// endpoint; the endpoint's id, if there was one.
+    fn migrate(&mut self) -> Option<String> {
+        let acc = self.account.take()?;
+        let host = new_id("h");
+        self.hosts.push(Host { id: host.clone(), acc });
+        let folder = self.folder.take()?;
+        let id = new_id("e");
+        let name = folder.rsplit('/').next().unwrap_or("Nextcloud").to_string();
+        self.endpoints.push(Endpoint { id: id.clone(), name, host, folder });
+        self.default = Some(id.clone());
+        Some(id)
+    }
+
+    fn host(&self, id: &str) -> Option<&Host> {
+        self.hosts.iter().find(|h| h.id == id)
+    }
+
+    fn endpoint(&self, id: &str) -> Option<&Endpoint> {
+        self.endpoints.iter().find(|e| e.id == id)
+    }
+
+    /// The endpoints a measurement belongs in: those of its projects, those
+    /// it came from, else the default one.
+    fn wants(&self, synced: &BTreeMap<String, Synced>, id: &str, projects: &[ProjectRef]) -> BTreeSet<String> {
+        let mut t: BTreeSet<String> = projects
+            .iter()
+            .filter_map(|p| self.projects.iter().find(|q| q.id == p.id))
+            .filter(|q| self.endpoint(&q.endpoint).is_some())
+            .map(|q| q.endpoint.clone())
+            .collect();
+        let origin = synced.iter().filter(|(e, s)| self.endpoint(e).is_some() && s.sessions.get(id).is_some_and(|x| x.origin)).map(|(e, _)| e.clone());
+        let origin: Vec<String> = origin.collect();
+        if t.is_empty() && origin.is_empty() {
+            t.extend(self.default.iter().filter(|d| self.endpoint(d).is_some()).cloned());
+        }
+        t.extend(origin);
+        t
+    }
+}
+
+/// `h-1a2b3c4d`, different every time.
+fn new_id(kind: &str) -> String {
+    format!("{kind}-{}", &crate::device::new_id()[..8])
+}
+
+/// nextcloud-sync.json: by endpoint.
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SyncFile {
+    endpoints: BTreeMap<String, Synced>,
+}
+
+/// What is known of both sides, for one account and folder.
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Synced {
     target: String,
@@ -552,6 +647,7 @@ struct CloudMeta {
     frames: u64,
     markers: u64,
     bytes: u64,
+    projects: Vec<ProjectRef>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -571,6 +667,9 @@ struct SyncedSession {
     /// The etag of the folder there when its content turned out to be damaged:
     /// not fetched again and again.
     bad: String,
+    /// It was there before this device brought it: kept in step with it,
+    /// whatever its projects are.
+    origin: bool,
 }
 
 /// What to do with a file that looks the same on both sides.
@@ -612,6 +711,8 @@ struct Login {
 #[derive(Clone, Serialize)]
 struct Current {
     id: String,
+    /// The endpoint's name.
+    endpoint: String,
     session: String,
     file: String,
     /// From the cloud to this device.
@@ -624,18 +725,34 @@ struct Current {
 #[derive(Default)]
 struct Inner {
     settings: Settings,
-    synced: Synced,
+    /// By endpoint.
+    synced: BTreeMap<String, Synced>,
     login: Option<Login>,
     login_error: Option<String>,
     current: Option<Current>,
-    error: Option<String>,
-    /// The password was refused: wait for a new one.
-    locked_out: bool,
+    /// By endpoint.
+    errors: BTreeMap<String, String>,
+    /// Hosts whose password was refused: wait for a new one.
+    locked: BTreeSet<String>,
     /// Asked for by hand: also without `auto`.
     now: bool,
-    pending: usize,
-    /// Measurements that are not fetched because the disk is too full.
-    no_space: usize,
+    /// By endpoint.
+    pending: BTreeMap<String, usize>,
+    /// Measurements that are not fetched because the disk is too full, by endpoint.
+    no_space: BTreeMap<String, usize>,
+    /// Projects of the measurements here, and when they were read.
+    here: BTreeMap<String, Vec<ProjectRef>>,
+    here_at: Option<Instant>,
+}
+
+/// One endpoint to compare, with all that is needed for it.
+#[derive(Clone)]
+struct Job {
+    ep: String,
+    name: String,
+    host: String,
+    client: Client,
+    folder: String,
 }
 
 pub struct Cloud {
@@ -648,8 +765,8 @@ pub struct Cloud {
     stopped: AtomicBool,
     /// Serial number of login attempts; only the latest counts.
     logins: AtomicU64,
-    /// When the folder there was looked at last.
-    looked: Mutex<Option<Instant>>,
+    /// When the folder of an endpoint was looked at last.
+    looked: Mutex<HashMap<String, Instant>>,
     chunk: u64,
 }
 
@@ -687,22 +804,36 @@ impl Cloud {
     }
 
     fn new(shared: Shared, dir: PathBuf, chunk: u64) -> Self {
-        let inner = Inner {
-            settings: load(&dir.join("nextcloud.json")),
-            synced: load(&dir.join("nextcloud-sync.json")),
-            ..Default::default()
-        };
-        Self {
+        let mut settings: Settings = load(&dir.join("nextcloud.json"));
+        let mut file: SyncFile = load(&dir.join("nextcloud-sync.json"));
+        let migrated = settings.account.is_some();
+        let old = settings.migrate();
+        if let (Some(ep), true) = (old, file.endpoints.is_empty()) {
+            // What was uploaded before stays uploaded.
+            let one: Synced = load(&dir.join("nextcloud-sync.json"));
+            if !one.target.is_empty() {
+                file.endpoints.insert(ep, one);
+            }
+        }
+        let me = Self {
             shared,
             dir,
-            inner: Mutex::new(inner),
+            inner: Mutex::new(Inner { settings, synced: file.endpoints, ..Default::default() }),
             wake: Condvar::new(),
             epoch: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             logins: AtomicU64::new(0),
-            looked: Mutex::new(None),
+            looked: Mutex::new(HashMap::new()),
             chunk,
+        };
+        if migrated {
+            let i = me.inner.lock().unwrap();
+            if let Err(e) = me.save_settings(&i.settings) {
+                tracing::warn!("nextcloud: {e}");
+            }
+            me.save_synced(&i.synced);
         }
+        me
     }
 
     pub fn stop(&self) {
@@ -724,35 +855,104 @@ impl Cloud {
             .map_err(|e| Fail::Input(format!("Einstellungen nicht gespeichert: {e}")))
     }
 
-    fn client(&self) -> Res<Client> {
-        let acc = self.inner.lock().unwrap().settings.account.clone();
-        acc.map(Client::new).ok_or_else(|| Fail::Input("Nicht mit einer Nextcloud verbunden".into()))
+    fn client(&self, host: &str) -> Res<Client> {
+        let i = self.inner.lock().unwrap();
+        let h = i.settings.host(host).ok_or_else(|| Fail::Input("Dieses Nextcloud-Konto gibt es nicht (mehr).".into()))?;
+        Ok(Client::new(h.acc.clone()))
+    }
+
+    /// An endpoint ready to compare, whether or not now is the time.
+    fn job_for(s: &Settings, ep: &Endpoint) -> Option<Job> {
+        let h = s.host(&ep.host)?;
+        Some(Job { ep: ep.id.clone(), name: ep.name.clone(), host: h.id.clone(), client: Client::new(h.acc.clone()), folder: ep.folder.clone() })
+    }
+
+    /// Projects of the measurements here, read again now and then.
+    fn here_projects(&self) -> BTreeMap<String, Vec<ProjectRef>> {
+        {
+            let i = self.inner.lock().unwrap();
+            if i.here_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                return i.here.clone();
+            }
+        }
+        let sessions = session::sessions_dir(&self.shared.data_dir);
+        let here: BTreeMap<String, Vec<ProjectRef>> = fs::read_dir(&sessions)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                (!name.starts_with('.')).then_some(())?;
+                Some((name, session::read_meta(&e.path()).ok()?.projects))
+            })
+            .collect();
+        let mut i = self.inner.lock().unwrap();
+        i.here = here.clone();
+        i.here_at = Some(Instant::now());
+        here
     }
 
     fn info(&self) -> Value {
         let metered = *METERED.lock().unwrap();
+        let here = self.here_projects();
         let i = self.inner.lock().unwrap();
         let s = &i.settings;
+        let synced_in = |ep: &str, id: &str| i.synced.get(ep).and_then(|x| x.sessions.get(id)).is_some_and(|x| x.done && !x.gone && x.place == Place::Here);
+        // Here and in every endpoint it belongs in.
+        let synced: Vec<&String> = here.iter().filter(|(id, p)| {
+            let w = s.wants(&i.synced, id, p);
+            !w.is_empty() && w.iter().all(|ep| synced_in(ep, id))
+        }).map(|(id, _)| id).collect();
+        // Where each measurement here is.
+        let places: BTreeMap<&String, Vec<&String>> = here.keys().map(|id| (id, s.endpoints.iter().filter(|e| synced_in(&e.id, id)).map(|e| &e.id).collect::<Vec<_>>())).filter(|(_, v)| !v.is_empty()).collect();
+        // Only in the cloud: once, also if it is in several endpoints.
+        let mut cloud: BTreeMap<String, Value> = BTreeMap::new();
+        for e in &s.endpoints {
+            for (id, x) in i.synced.get(&e.id).map(|x| &x.sessions).into_iter().flatten() {
+                if x.place == Place::Here || !x.done || x.gone || here.contains_key(id) {
+                    continue;
+                }
+                let c = cloud.entry(id.clone()).or_insert_with(|| json!({
+                    "id": id, "name": x.meta.name, "started_ms": x.meta.started_ms, "ended_ms": x.meta.ended_ms,
+                    "frames": x.meta.frames, "markers": x.meta.markers, "bytes": x.meta.bytes, "projects": x.meta.projects,
+                    "wanted": false, "endpoints": [],
+                }));
+                c["endpoints"].as_array_mut().unwrap().push(e.id.clone().into());
+                if x.place == Place::Wanted {
+                    c["wanted"] = true.into();
+                }
+            }
+        }
+        let jobs = s.endpoints.len();
+        let error = i.errors.iter().find(|(ep, _)| s.endpoint(ep).is_some()).map(|(ep, e)| match s.endpoint(ep) {
+            Some(x) if jobs > 1 => format!("{}: {e}", x.name),
+            _ => e.clone(),
+        });
         json!({
-            "account": s.account.as_ref().map(|a| json!({ "server": a.server, "user": a.login })),
-            "folder": s.folder,
+            "hosts": s.hosts.iter().map(|h| json!({ "id": h.id, "server": h.acc.server, "user": h.acc.login, "locked": i.locked.contains(&h.id) })).collect::<Vec<_>>(),
+            "endpoints": s.endpoints.iter().map(|e| json!({
+                "id": e.id, "name": e.name, "host": e.host, "folder": e.folder,
+                "default": s.default.as_ref() == Some(&e.id),
+                "error": i.errors.get(&e.id),
+                "pending": i.pending.get(&e.id).copied().unwrap_or(0),
+            })).collect::<Vec<_>>(),
+            "projects": s.projects.iter().map(|p| json!({ "id": p.id, "name": p.name, "endpoint": p.endpoint })).collect::<Vec<_>>(),
+            "default": s.default,
             "auto": s.auto,
             "wifi_only": s.wifi_only,
             "download": s.download,
-            "no_space": i.no_space,
+            "no_space": i.no_space.values().sum::<usize>(),
             "metered": metered,
             "login": i.login,
             "login_error": i.login_error,
             "current": i.current,
-            "error": i.error,
-            "locked_out": i.locked_out,
-            "pending": i.pending,
+            "error": error,
+            "locked_out": s.hosts.iter().any(|h| i.locked.contains(&h.id)),
+            "pending": i.pending.values().sum::<usize>(),
             "waiting_wifi": s.wifi_only && metered == Some(true),
-            "synced": i.synced.sessions.iter().filter(|(_, s)| s.done && !s.gone && s.place == Place::Here).map(|(id, _)| id).collect::<Vec<_>>(),
-            "cloud": i.synced.sessions.iter().filter(|(_, s)| s.place != Place::Here && s.done && !s.gone).map(|(id, s)| json!({
-                "id": id, "name": s.meta.name, "started_ms": s.meta.started_ms, "ended_ms": s.meta.ended_ms,
-                "frames": s.meta.frames, "markers": s.meta.markers, "bytes": s.meta.bytes, "wanted": s.place == Place::Wanted,
-            })).collect::<Vec<_>>(),
+            "synced": synced,
+            "places": places,
+            "cloud": cloud.into_values().collect::<Vec<_>>(),
         })
     }
 
@@ -814,13 +1014,13 @@ impl Cloud {
                 return Err(Fail::Input("Unverständliche Antwort der Nextcloud".into()));
             };
             let server = v["server"].as_str().and_then(|s| own_url(s.trim_end_matches('/'), server).ok()).unwrap_or(server.to_string());
-            return self.link(Code { server, user: user.into(), password: pw.into(), once: false });
+            return self.link(Code { server, user: user.into(), password: pw.into(), once: false }).map(|_| ());
         }
         Err(Fail::Input("Die Anmeldung ist abgelaufen. Bitte noch einmal versuchen.".into()))
     }
 
-    /// Tries the login and keeps it.
-    fn link(&self, code: Code) -> Res<()> {
+    /// Tries the login and keeps it; the host's id.
+    fn link(&self, code: Code) -> Res<String> {
         let Code { server, user, password, once } = code;
         let mut c = Client::new(Account { server, login: user, uid: String::new(), password });
         let refused = |e| match e {
@@ -835,40 +1035,186 @@ impl Cloud {
         c.acc.uid = v["id"].as_str().ok_or_else(|| Fail::Input("Unverständliche Antwort der Nextcloud".into()))?.to_string();
         let mut i = self.inner.lock().unwrap();
         let mut s = i.settings.clone();
-        // Connected again to the same account: the folder stays.
-        if s.account.as_ref().is_some_and(|a| (&a.server, &a.uid) != (&c.acc.server, &c.acc.uid)) {
-            s.folder = None;
-        }
         tracing::info!("nextcloud: connected to {}", c.acc.server);
-        s.account = Some(c.acc);
+        // Connected again to the same account: its endpoints stay.
+        let id = match s.hosts.iter_mut().find(|h| (&h.acc.server, &h.acc.uid) == (&c.acc.server, &c.acc.uid)) {
+            Some(h) => {
+                h.acc = c.acc;
+                h.id.clone()
+            }
+            None => {
+                let id = new_id("h");
+                s.hosts.push(Host { id: id.clone(), acc: c.acc });
+                id
+            }
+        };
         self.save_settings(&s)?;
+        let eps: Vec<String> = s.endpoints.iter().filter(|e| e.host == id).map(|e| e.id.clone()).collect();
         i.settings = s;
         i.login = None;
         i.login_error = None;
-        i.error = None;
-        i.locked_out = false;
+        i.errors.retain(|e, _| !eps.contains(e));
+        i.locked.remove(&id);
         drop(i);
+        self.poke();
+        Ok(id)
+    }
+
+    /// Changes the settings and keeps them; a running comparison starts anew.
+    fn change(&self, f: impl FnOnce(&mut Settings, &mut Inner) -> Res<()>) -> Res<()> {
+        {
+            let mut i = self.inner.lock().unwrap();
+            let mut s = i.settings.clone();
+            f(&mut s, &mut i)?;
+            // Projects without their endpoint go to the default one.
+            let mut eps: BTreeSet<String> = s.endpoints.iter().map(|e| e.id.clone()).collect();
+            if s.default.as_ref().is_none_or(|d| !eps.contains(d)) {
+                s.default = s.endpoints.first().map(|e| e.id.clone());
+            }
+            for p in &mut s.projects {
+                if !eps.contains(&p.endpoint) {
+                    p.endpoint = s.default.clone().unwrap_or_default();
+                }
+            }
+            let hosts: BTreeSet<&String> = s.hosts.iter().map(|h| &h.id).collect();
+            eps.retain(|e| s.endpoint(e).is_some_and(|e| hosts.contains(&e.host)));
+            self.save_settings(&s)?;
+            i.synced.retain(|e, _| eps.contains(e));
+            i.errors.retain(|e, _| eps.contains(e));
+            i.pending.retain(|e, _| eps.contains(e));
+            i.no_space.retain(|e, _| eps.contains(e));
+            i.locked.retain(|h| hosts.contains(h));
+            i.settings = s;
+            self.save_synced(&i.synced);
+        }
+        self.looked.lock().unwrap().clear();
         self.poke();
         Ok(())
     }
 
-    fn disconnect(&self) -> Res<()> {
+    /// Removes an account with its endpoints. Its projects go to the default
+    /// endpoint.
+    fn remove_host(&self, id: &str) -> Res<()> {
         self.logins.fetch_add(1, Ordering::Relaxed);
-        let c = self.client();
-        {
-            let mut i = self.inner.lock().unwrap();
-            let s = Settings { account: None, folder: None, ..i.settings.clone() };
-            self.save_settings(&s)?;
-            *i = Inner { settings: s, synced: std::mem::take(&mut i.synced), ..Default::default() };
-        }
-        self.poke();
-        // Best effort: also remove it from the list of devices there.
+        let c = self.client(id);
+        self.change(|s, _| {
+            s.hosts.retain(|h| h.id != id);
+            s.endpoints.retain(|e| e.host != id);
+            Ok(())
+        })?;
+        // Best effort: also remove it from the list of devices there, unless
+        // another host uses the same login.
         if let Ok(c) = c {
             if let Err(e) = c.ocs("DELETE", "core/apppassword") {
                 tracing::warn!("nextcloud: app password not withdrawn: {e}");
             }
         }
         Ok(())
+    }
+
+    /// New (`id` empty) or changed endpoint; the folder is made if needed.
+    fn save_endpoint(&self, id: &str, name: &str, host: &str, folder: &str) -> Res<String> {
+        let folder = folder_path(folder)?;
+        if folder.is_empty() {
+            return Err(Fail::Input("Bitte einen Ordner wählen.".into()));
+        }
+        self.client(host)?.make_folder(&folder)?;
+        let name = match name.trim() {
+            "" => folder.rsplit('/').next().unwrap_or("Nextcloud").to_string(),
+            n => n.chars().take(80).collect(),
+        };
+        let mut out = id.to_string();
+        self.change(|s, _| {
+            if s.endpoints.iter().any(|e| e.id != id && e.host == host && e.folder == folder) {
+                return Err(Fail::Input("Diesen Ordner gibt es schon als Speicherort.".into()));
+            }
+            match s.endpoints.iter_mut().find(|e| e.id == id && !id.is_empty()) {
+                Some(e) => {
+                    e.name = name;
+                    e.host = host.into();
+                    e.folder = folder;
+                }
+                None if id.is_empty() => {
+                    out = new_id("e");
+                    s.endpoints.push(Endpoint { id: out.clone(), name, host: host.into(), folder });
+                }
+                None => return Err(Fail::Input("Diesen Speicherort gibt es nicht (mehr).".into())),
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    fn remove_endpoint(&self, id: &str) -> Res<()> {
+        self.change(|s, _| {
+            s.endpoints.retain(|e| e.id != id);
+            Ok(())
+        })
+    }
+
+    fn set_default(&self, id: &str) -> Res<()> {
+        self.change(|s, _| {
+            s.endpoint(id).ok_or_else(|| Fail::Input("Diesen Speicherort gibt es nicht (mehr).".into()))?;
+            s.default = Some(id.into());
+            Ok(())
+        })
+    }
+
+    /// New (`id` empty) or changed project.
+    fn save_project(&self, id: &str, name: &str, endpoint: &str) -> Res<String> {
+        let name: String = name.trim().chars().take(80).collect();
+        if name.is_empty() {
+            return Err(Fail::Input("Bitte einen Namen für das Projekt angeben.".into()));
+        }
+        let mut out = id.to_string();
+        self.change(|s, _| {
+            s.endpoint(endpoint).ok_or_else(|| Fail::Input("Bitte einen Speicherort für das Projekt wählen.".into()))?;
+            match s.projects.iter_mut().find(|p| p.id == id && !id.is_empty()) {
+                Some(p) => {
+                    p.name = name.clone();
+                    p.endpoint = endpoint.into();
+                }
+                None if id.is_empty() => {
+                    let slug: String = session::slug(&name).chars().take(40).collect();
+                    out = new_id(if slug.is_empty() { "p" } else { &slug });
+                    s.projects.push(Project { id: out.clone(), name: name.clone(), endpoint: endpoint.into() });
+                }
+                None => return Err(Fail::Input("Dieses Projekt gibt es nicht (mehr).".into())),
+            }
+            Ok(())
+        })?;
+        // New measurements get the new name.
+        let _ = self.shared.device.update(|d| d.projects.iter_mut().filter(|p| p.id == out).for_each(|p| p.name = name.clone()));
+        Ok(out)
+    }
+
+    /// Measurements keep it, and go to the default endpoint unless they are in
+    /// another project.
+    fn remove_project(&self, id: &str) -> Res<()> {
+        self.change(|s, _| {
+            s.projects.retain(|p| p.id != id);
+            Ok(())
+        })?;
+        let _ = self.shared.device.update(|d| d.projects.retain(|p| p.id != id));
+        Ok(())
+    }
+
+    /// Projects of measurements from elsewhere that this device does not
+    /// know yet: with the endpoint they were found in.
+    fn adopt(&self, i: &mut Inner, projects: &[ProjectRef], ep: &str) {
+        let new: Vec<&ProjectRef> = projects.iter().filter(|p| !p.id.is_empty() && i.settings.projects.iter().all(|q| q.id != p.id)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let mut s = i.settings.clone();
+        for p in new {
+            tracing::info!("nextcloud: project {} from {ep}", p.id);
+            let name = if p.name.is_empty() { p.id.clone() } else { p.name.clone() };
+            s.projects.push(Project { id: p.id.clone(), name, endpoint: ep.into() });
+        }
+        if self.save_settings(&s).is_ok() {
+            i.settings = s;
+        }
     }
 
     // --- uploading ------------------------------------------------------------------
@@ -882,35 +1228,49 @@ impl Cloud {
             }
             let network = CHANGED.swap(false, Ordering::Relaxed);
             let epoch = self.epoch.load(Ordering::Relaxed);
-            let job = self.job();
+            let jobs = self.jobs();
             if network {
                 retry = Instant::now();
             }
-            if let (Some((client, folder)), true) = (job, Instant::now() >= retry) {
-                let res = self.pass(&client, &folder, epoch);
-                let mut i = self.inner.lock().unwrap();
-                i.current = None;
-                // Settings changed meanwhile: whatever happened is about the old ones.
-                let current = self.epoch.load(Ordering::Relaxed) == epoch;
-                match res {
-                    Ok(()) => {
-                        fails = 0;
-                        if current {
-                            i.error = None;
-                            i.now = false;
+            if !jobs.is_empty() && Instant::now() >= retry {
+                let mut failed = false;
+                // One endpoint after the other; one that fails does not hold up the others.
+                for job in jobs {
+                    if self.epoch.load(Ordering::Relaxed) != epoch || self.stopped.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let res = self.pass(&job, epoch);
+                    let mut i = self.inner.lock().unwrap();
+                    i.current = None;
+                    // Settings changed meanwhile: whatever happened is about the old ones.
+                    let current = self.epoch.load(Ordering::Relaxed) == epoch;
+                    match res {
+                        Ok(()) if current => {
+                            i.errors.remove(&job.ep);
                         }
+                        Err(Fail::Cancelled | Fail::Changed) => {}
+                        Err(e) if current => {
+                            failed = true;
+                            tracing::warn!("nextcloud: {}: {e}", job.name);
+                            if matches!(e, Fail::Auth) {
+                                i.locked.insert(job.host.clone());
+                            }
+                            i.errors.insert(job.ep.clone(), e.to_string());
+                        }
+                        _ => {}
                     }
-                    Err(Fail::Cancelled | Fail::Changed) => {}
-                    Err(e) if current => {
-                        fails += 1;
-                        // 30 s, 1 min, 2 min, … up to 15 min.
-                        let wait = Duration::from_secs((15u64 << fails.min(6)).min(900));
-                        retry = Instant::now() + wait;
-                        tracing::warn!("nextcloud: {e} (again in {} s)", wait.as_secs());
-                        i.locked_out = matches!(e, Fail::Auth);
-                        i.error = Some(e.to_string());
+                }
+                let mut i = self.inner.lock().unwrap();
+                if failed {
+                    fails += 1;
+                    // 30 s, 1 min, 2 min, … up to 15 min.
+                    let wait = Duration::from_secs((15u64 << fails.min(6)).min(900));
+                    retry = Instant::now() + wait;
+                } else {
+                    fails = 0;
+                    if self.epoch.load(Ordering::Relaxed) == epoch {
+                        i.now = false;
                     }
-                    Err(_) => {}
                 }
             }
             let i = self.inner.lock().unwrap();
@@ -929,23 +1289,24 @@ impl Cloud {
         }
     }
 
-    /// Whom to upload to and where, if it may be done now.
-    fn job(&self) -> Option<(Client, String)> {
+    /// The endpoints to compare, if it may be done now.
+    fn jobs(&self) -> Vec<Job> {
         let metered = *METERED.lock().unwrap() == Some(true);
         let i = self.inner.lock().unwrap();
         let s = &i.settings;
-        if i.locked_out || !(s.auto || i.now) || (s.wifi_only && metered) {
-            return None;
+        if !(s.auto || i.now) || (s.wifi_only && metered) {
+            return Vec::new();
         }
-        Some((Client::new(s.account.clone()?), s.folder.clone()?))
+        s.endpoints.iter().filter(|e| !i.locked.contains(&e.host)).filter_map(|e| Self::job_for(s, e)).collect()
     }
 
     fn cancelled(&self, epoch: u64) -> bool {
         self.epoch.load(Ordering::Relaxed) != epoch || (*METERED.lock().unwrap() == Some(true) && self.inner.lock().unwrap().settings.wifi_only)
     }
 
-    /// Compares both sides and brings them together.
-    fn pass(&self, c: &Client, folder: &str, epoch: u64) -> Res<()> {
+    /// Compares both sides of one endpoint and brings them together.
+    fn pass(&self, j: &Job, epoch: u64) -> Res<()> {
+        let (c, folder, ep) = (&j.client, j.folder.as_str(), j.ep.as_str());
         let target = format!("{}|{}|{folder}", c.acc.server, c.acc.uid);
         let sessions = session::sessions_dir(&self.shared.data_dir);
         let here: BTreeMap<String, session::SessionMeta> = session::list(&self.shared.data_dir)
@@ -955,19 +1316,20 @@ impl Cloud {
             .map(|m| (m.id.clone(), m))
             .collect();
         let known = {
-            let mut i = self.inner.lock().unwrap();
-            if i.synced.target != target {
-                i.synced = Synced { target, ..Default::default() };
+            let mut guard = self.inner.lock().unwrap();
+            let i = guard.synced.entry(ep.to_string()).or_default();
+            if i.target != target {
+                *i = Synced { target, ..Default::default() };
             }
             // A new measurement under the name of one that is only in the cloud
             // by now: two different ones, the old one gets another name here.
-            let other: Vec<String> = i.synced.sessions.iter().filter(|(id, s)| s.meta.started_ms != 0 && here.get(*id).is_some_and(|m| m.started_ms != s.meta.started_ms)).map(|(id, _)| id.clone()).collect();
+            let other: Vec<String> = i.sessions.iter().filter(|(id, s)| s.meta.started_ms != 0 && here.get(*id).is_some_and(|m| m.started_ms != s.meta.started_ms)).map(|(id, _)| id.clone()).collect();
             for id in other {
-                let s = i.synced.sessions.remove(&id).unwrap();
-                let free = (2..).map(|n| format!("{id}-{n}")).find(|f| !here.contains_key(f) && !i.synced.sessions.contains_key(f)).unwrap();
-                i.synced.sessions.insert(free, SyncedSession { place: if s.place == Place::Wanted { Place::Wanted } else { Place::Away }, ..s });
+                let s = i.sessions.remove(&id).unwrap();
+                let free = (2..).map(|n| format!("{id}-{n}")).find(|f| !here.contains_key(f) && !i.sessions.contains_key(f)).unwrap();
+                i.sessions.insert(free, SyncedSession { place: if s.place == Place::Wanted { Place::Wanted } else { Place::Away }, ..s });
             }
-            for (id, s) in &mut i.synced.sessions {
+            for (id, s) in &mut i.sessions {
                 match (here.contains_key(id), s.place) {
                     // Deleted on this device: stays in the cloud, and is not fetched again.
                     (false, Place::Here) => s.place = Place::Away,
@@ -975,18 +1337,18 @@ impl Cloud {
                     _ => {}
                 }
             }
-            i.synced.sessions.clone()
+            i.sessions.clone()
         };
 
         // The etag of a folder changes with anything below it: usually one
         // small question is enough to know that nothing has happened there.
         let mut root = None;
-        let due = self.looked.lock().unwrap().is_none_or(|t| t.elapsed() >= LOOK_EVERY);
+        let due = self.looked.lock().unwrap().get(ep).is_none_or(|t| t.elapsed() >= LOOK_EVERY);
         if due {
             let url = c.file(folder);
             let missing = || Fail::Input(format!("Den Ordner „{folder}“ gibt es in der Nextcloud nicht mehr. Bitte neu wählen."));
             let me = c.list(&url, "0")?.and_then(|v| v.into_iter().next()).ok_or_else(missing)?;
-            if me.etag.is_empty() || me.etag != self.inner.lock().unwrap().synced.etag {
+            if me.etag.is_empty() || me.etag != self.inner.lock().unwrap().synced.get(ep).map(|s| s.etag.clone()).unwrap_or_default() {
                 root = Some(c.list(&url, "1")?.ok_or_else(missing)?);
             }
         }
@@ -995,7 +1357,7 @@ impl Cloud {
             let there: HashMap<&str, &Entry> = list.iter().skip(1).filter(|e| e.folder).map(|e| (e.name.as_str(), e)).collect();
             {
                 let mut i = self.inner.lock().unwrap();
-                for (id, s) in &mut i.synced.sessions {
+                for (id, s) in &mut i.synced.entry(ep.to_string()).or_default().sessions {
                     let e = there.get(s.remote.as_str());
                     // Deleted there: what is on this device stays, and is not uploaded again.
                     s.gone = e.is_none() && s.done;
@@ -1006,7 +1368,7 @@ impl Cloud {
             }
             for e in there.values() {
                 if known.values().all(|s| s.remote != e.name) && session::plain_name(&e.name) {
-                    self.discover(c, folder, e, &here, epoch)?;
+                    self.discover(j, e, &here, epoch)?;
                 }
             }
         }
@@ -1015,8 +1377,13 @@ impl Cloud {
         let mut local = None;
         let recording = recording_id(&self.shared);
         let mut todo = Vec::new();
-        for m in here.values().filter(|m| recording.as_deref() != Some(&m.id)) {
-            let s = self.inner.lock().unwrap().synced.sessions.get(&m.id).cloned().unwrap_or_default();
+        // Only what belongs in this endpoint.
+        let mine: BTreeSet<String> = {
+            let i = self.inner.lock().unwrap();
+            here.values().filter(|m| i.settings.wants(&i.synced, &m.id, &m.projects).contains(ep)).map(|m| m.id.clone()).collect()
+        };
+        for m in here.values().filter(|m| recording.as_deref() != Some(&m.id) && mine.contains(&m.id)) {
+            let s = self.inner.lock().unwrap().synced.get(ep).and_then(|x| x.sessions.get(&m.id)).cloned().unwrap_or_default();
             let files = match local_files(&sessions.join(&m.id)) {
                 Ok(f) => f,
                 Err(e) => {
@@ -1029,7 +1396,7 @@ impl Cloud {
                 todo.push((m, s, files));
             }
         }
-        self.inner.lock().unwrap().pending = todo.len();
+        self.inner.lock().unwrap().pending.insert(ep.to_string(), todo.len());
         let mut all = true;
         for (m, s, files) in todo {
             if self.cancelled(epoch) {
@@ -1041,8 +1408,12 @@ impl Cloud {
                 all = false;
                 continue;
             }
-            match self.sync_session(c, folder, m, &sessions.join(&m.id), s, files, epoch) {
-                Ok(()) => self.inner.lock().unwrap().pending -= 1,
+            match self.sync_session(j, m, &sessions.join(&m.id), s, files, epoch) {
+                Ok(()) => {
+                    if let Some(n) = self.inner.lock().unwrap().pending.get_mut(ep) {
+                        *n = n.saturating_sub(1);
+                    }
+                }
                 Err(Fail::Changed) => all = false,
                 // One unreadable measurement does not hold up the others.
                 Err(e @ (Fail::Local(_) | Fail::Damaged(_))) => {
@@ -1054,16 +1425,20 @@ impl Cloud {
         }
 
         // There → this device; newest first.
-        let mut wanted: Vec<(String, SyncedSession)> =
-            self.inner.lock().unwrap().synced.sessions.iter().filter(|(_, s)| s.place == Place::Wanted && !s.gone).map(|(i, s)| (i.clone(), s.clone())).collect();
+        let (mut wanted, all_wanted) = {
+            let i = self.inner.lock().unwrap();
+            let want = |x: &Synced| x.sessions.iter().filter(|(_, s)| s.place == Place::Wanted && !s.gone).map(|(i, s)| (i.clone(), s.clone())).collect::<Vec<_>>();
+            let all: BTreeSet<String> = i.synced.values().flat_map(|x| want(x).into_iter().map(|w| w.0)).collect();
+            (i.synced.get(ep).map(want).unwrap_or_default(), all)
+        };
         wanted.sort_by_key(|(_, s)| std::cmp::Reverse(s.meta.started_ms));
-        self.clean_up(&sessions, &wanted);
+        self.clean_up(&sessions, &all_wanted);
         let mut no_space = 0;
         for (id, s) in wanted {
             if self.cancelled(epoch) {
                 return Err(Fail::Cancelled);
             }
-            match self.fetch(c, folder, &id, s, &sessions, epoch) {
+            match self.fetch(j, &id, s, &sessions, epoch) {
                 Ok(true) => {}
                 Ok(false) => no_space += 1,
                 Err(Fail::Changed) => all = false,
@@ -1076,42 +1451,48 @@ impl Cloud {
         }
         {
             let mut i = self.inner.lock().unwrap();
-            i.no_space = no_space;
+            i.no_space.insert(ep.to_string(), no_space);
             if let (Some(list), true, None) = (&root, all, &local) {
-                i.synced.etag = list.first().map(|e| e.etag.clone()).unwrap_or_default();
+                i.synced.entry(ep.to_string()).or_default().etag = list.first().map(|e| e.etag.clone()).unwrap_or_default();
             }
             if self.epoch.load(Ordering::Relaxed) == epoch && root.is_some() {
                 self.save_synced(&i.synced);
             }
         }
         if due && all {
-            *self.looked.lock().unwrap() = Some(Instant::now());
+            self.looked.lock().unwrap().insert(ep.to_string(), Instant::now());
         }
         local.map_or(Ok(()), Err)
     }
 
     /// A folder there that this device does not know yet.
-    fn discover(&self, c: &Client, folder: &str, e: &Entry, here: &BTreeMap<String, session::SessionMeta>, epoch: u64) -> Res<()> {
-        let path = format!("{folder}/{}", e.name);
+    fn discover(&self, j: &Job, e: &Entry, here: &BTreeMap<String, session::SessionMeta>, epoch: u64) -> Res<()> {
+        let (c, ep) = (&j.client, j.ep.as_str());
+        let path = format!("{}/{}", j.folder, e.name);
         let Some(list) = c.list(&c.file(&path), "1")? else { return Ok(()) };
         // Without it: no measurement, or another device is not done uploading.
         if !list.iter().any(|f| f.name == "session.json" && !f.folder) {
             return Ok(());
         }
         let Some(meta) = self.read_meta(c, &path)? else { return Ok(()) };
-        // This device has it itself: found again when it is compared.
-        if here.values().any(|m| m.started_ms == meta.started_ms && (m.id == e.name || e.name.starts_with(&format!("{}-", m.id)))) {
-            return Ok(());
-        }
         let mut i = self.inner.lock().unwrap();
         if self.epoch.load(Ordering::Relaxed) != epoch {
             return Err(Fail::Cancelled);
         }
-        let id = (1..).map(|n| if n == 1 { e.name.clone() } else { format!("{}-{n}", e.name) }).find(|id| !here.contains_key(id) && !i.synced.sessions.contains_key(id)).unwrap();
+        self.adopt(&mut i, &meta.projects, ep);
+        let known = &mut i.synced.entry(ep.to_string()).or_default().sessions;
+        // This device has it itself (brought there by another device, or by
+        // this one for another endpoint): kept in step from now on.
+        if let Some(m) = here.values().find(|m| m.started_ms == meta.started_ms && (m.id == e.name || e.name.starts_with(&format!("{}-", m.id)))) {
+            known.entry(m.id.clone()).or_insert_with(|| SyncedSession { remote: e.name.clone(), origin: true, ..Default::default() });
+            return Ok(());
+        }
+        let id = (1..).map(|n| if n == 1 { e.name.clone() } else { format!("{}-{n}", e.name) }).find(|id| !here.contains_key(id) && !known.contains_key(id)).unwrap();
         let place = if i.settings.download { Place::Wanted } else { Place::Away };
         let bytes = list.iter().filter(|f| !f.folder).map(|f| f.size).sum();
-        tracing::info!("nextcloud: found {id}");
-        i.synced.sessions.insert(id, SyncedSession { remote: e.name.clone(), place, done: true, meta: CloudMeta { bytes, ..meta }, ..Default::default() });
+        tracing::info!("nextcloud: found {id} in {}", j.name);
+        let known = &mut i.synced.entry(ep.to_string()).or_default().sessions;
+        known.insert(id, SyncedSession { remote: e.name.clone(), place, done: true, origin: true, meta: CloudMeta { bytes, ..meta }, ..Default::default() });
         Ok(())
     }
 
@@ -1129,6 +1510,7 @@ impl Cloud {
             frames: m.frames,
             markers: m.markers,
             bytes: 0,
+            projects: m.projects,
         }))
     }
 
@@ -1136,7 +1518,8 @@ impl Cloud {
     /// What changed on one side goes to the other; changed on both, the newer
     /// file wins (the older one stays: there as a version, here as `.name.bak`).
     #[allow(clippy::too_many_arguments)]
-    fn sync_session(&self, c: &Client, folder: &str, m: &session::SessionMeta, dir: &Path, mut s: SyncedSession, files: BTreeMap<String, Stamp>, epoch: u64) -> Res<()> {
+    fn sync_session(&self, j: &Job, m: &session::SessionMeta, dir: &Path, mut s: SyncedSession, files: BTreeMap<String, Stamp>, epoch: u64) -> Res<()> {
+        let (c, folder, ep) = (&j.client, j.folder.as_str(), j.ep.as_str());
         if s.remote.is_empty() {
             s.remote = self.find_place(c, folder, m)?;
         }
@@ -1188,7 +1571,7 @@ impl Cloud {
         // Last: a folder with a session.json is complete.
         up.sort_by_key(|n| n == "session.json");
         let total = up.iter().map(|n| files[n].size).sum::<u64>() + down.iter().map(|(n, _)| there[n].size).sum::<u64>();
-        self.show(&m.id, &m.name, total);
+        self.show(j, &m.id, &m.name, total);
         for (name, both) in &down {
             self.step(name, true, epoch)?;
             if *both {
@@ -1197,7 +1580,7 @@ impl Cloud {
             let stamp = self.download(c, &format!("{base}/{name}"), dir, name, &there[name], noted.get(name), &m.id, epoch)?;
             s.files.insert(name.clone(), stamp);
             self.shared.analysis.forget(&m.id);
-            self.remember(&m.id, &s, epoch)?;
+            self.remember(ep, &m.id, &s, epoch)?;
         }
         if !up.is_empty() {
             c.make_folder(&base)?;
@@ -1225,7 +1608,7 @@ impl Cloud {
                 return Err(Fail::Damaged(format!("{name} kam nicht richtig in der Nextcloud an und wird noch einmal übertragen.")));
             }
             s.files.insert(name.clone(), Stamp { sha, verified: stored.is_some(), ..f.clone() });
-            self.remember(&m.id, &s, epoch)?;
+            self.remember(ep, &m.id, &s, epoch)?;
         }
         if sums != written {
             c.put_sums(&base, &sums)?;
@@ -1240,10 +1623,18 @@ impl Cloud {
         }
         s.done = true;
         s.place = Place::Here;
-        s.meta = CloudMeta { name: m.name.clone(), started_ms: m.started_ms, ended_ms: m.ended_ms, frames: m.frames, markers: m.markers, bytes: files.values().map(|f| f.size).sum() };
-        self.remember(&m.id, &s, epoch)?;
+        s.meta = CloudMeta {
+            name: m.name.clone(),
+            started_ms: m.started_ms,
+            ended_ms: m.ended_ms,
+            frames: m.frames,
+            markers: m.markers,
+            bytes: files.values().map(|f| f.size).sum(),
+            projects: m.projects.clone(),
+        };
+        self.remember(ep, &m.id, &s, epoch)?;
         if !up.is_empty() || !down.is_empty() {
-            tracing::info!("nextcloud: {}: {} up, {} down", m.id, up.len(), down.len());
+            tracing::info!("nextcloud: {} ({}): {} up, {} down", m.id, j.name, up.len(), down.len());
         }
         Ok(())
     }
@@ -1270,8 +1661,9 @@ impl Cloud {
 
     /// Fetches a whole measurement. It appears when all of it is there.
     /// `false`: not enough space on this device.
-    fn fetch(&self, c: &Client, folder: &str, id: &str, mut s: SyncedSession, sessions: &Path, epoch: u64) -> Res<bool> {
-        let base = format!("{folder}/{}", s.remote);
+    fn fetch(&self, j: &Job, id: &str, mut s: SyncedSession, sessions: &Path, epoch: u64) -> Res<bool> {
+        let (c, ep) = (&j.client, j.ep.as_str());
+        let base = format!("{}/{}", j.folder, s.remote);
         let Some(list) = c.list(&c.file(&base), "1")? else { return Err(Fail::Changed) };
         s.etag = list.first().map(|e| e.etag.clone()).unwrap_or_default();
         if !s.bad.is_empty() && s.bad == s.etag {
@@ -1292,7 +1684,7 @@ impl Cloud {
             }
         }
         fs::create_dir_all(&tmp).map_err(|e| Fail::Local(e.to_string()))?;
-        self.show(id, &s.meta.name, total);
+        self.show(j, id, &s.meta.name, total);
         s.files.clear();
         for (name, e) in &there {
             self.step(name, true, epoch)?;
@@ -1301,7 +1693,7 @@ impl Cloud {
                 Err(e) => {
                     if matches!(e, Fail::Damaged(_)) {
                         s.bad = s.etag.clone();
-                        self.remember(id, &s, epoch)?;
+                        self.remember(ep, id, &s, epoch)?;
                     }
                     return Err(e);
                 }
@@ -1320,8 +1712,8 @@ impl Cloud {
         s.place = Place::Here;
         s.done = true;
         s.bad.clear();
-        self.remember(id, &s, epoch)?;
-        tracing::info!("nextcloud: fetched {id}");
+        self.remember(ep, id, &s, epoch)?;
+        tracing::info!("nextcloud: fetched {id} from {}", j.name);
         Ok(true)
     }
 
@@ -1429,10 +1821,10 @@ impl Cloud {
     }
 
     /// Removes what is left of downloads nobody wants any more.
-    fn clean_up(&self, sessions: &Path, wanted: &[(String, SyncedSession)]) {
+    fn clean_up(&self, sessions: &Path, wanted: &BTreeSet<String>) {
         for e in fs::read_dir(sessions).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.strip_prefix(FETCH).is_some_and(|id| wanted.iter().all(|(w, _)| w != id)) {
+            if name.strip_prefix(FETCH).is_some_and(|id| !wanted.contains(id)) {
                 let _ = fs::remove_dir_all(e.path());
             }
         }
@@ -1458,44 +1850,59 @@ impl Cloud {
     }
 
     /// Deletes a measurement on this device, after making sure that all of it
-    /// is in the cloud.
+    /// is in every endpoint it belongs in.
     fn evict(&self, id: &str) -> Res<()> {
-        let c = self.client()?;
-        let (folder, s) = {
-            let i = self.inner.lock().unwrap();
-            (i.settings.folder.clone(), i.synced.sessions.get(id).cloned())
-        };
-        let not_yet = || Fail::Input("Die letzten Änderungen dieser Messung sind noch nicht in der Nextcloud. Bitte warten, bis der Abgleich fertig ist.".into());
-        let (Some(folder), Some(s)) = (folder, s.filter(|s| s.done && !s.gone)) else { return Err(not_yet()) };
         let dir = session::session_dir(&self.shared.data_dir, id).ok_or_else(|| Fail::Input("Messung nicht gefunden".into()))?;
         if recording_id(&self.shared).as_deref() == Some(id) {
             return Err(Fail::Input("Die Messung läuft noch.".into()));
         }
-        let there = remote_files(c.list(&c.file(&format!("{folder}/{}", s.remote)), "1")?.ok_or_else(not_yet)?);
-        for (name, f) in local_files(&dir).map_err(|e| Fail::Local(e.to_string()))? {
-            let uploaded = s.files.get(&name).is_some_and(|k| k.same(&f) && there.get(&name).is_some_and(|r| r.etag == k.etag));
-            if !uploaded {
-                return Err(not_yet());
+        let meta = session::read_meta(&dir).map_err(|e| Fail::Local(e.to_string()))?;
+        let not_yet = || Fail::Input("Die letzten Änderungen dieser Messung sind noch nicht in der Nextcloud. Bitte warten, bis der Abgleich fertig ist.".into());
+        let jobs: Vec<(Job, Option<SyncedSession>)> = {
+            let i = self.inner.lock().unwrap();
+            let s = &i.settings;
+            let eps = s.wants(&i.synced, id, &meta.projects);
+            if eps.is_empty() {
+                return Err(Fail::Input("Diese Messung gehört zu keinem Speicherort in der Nextcloud.".into()));
             }
-            // The last chance to notice: is what lies there really this file?
-            let k = &s.files[&name];
-            if !k.verified {
-                let path = format!("{folder}/{}/{name}", s.remote);
-                let sha = match c.server_sha(&path)? {
-                    Some(x) => x,
-                    None => c.fetched_sha(&path, there[&name].size)?,
-                };
-                if sha != k.sha {
-                    return Err(Fail::Damaged(format!("{name} ist in der Nextcloud nicht dieselbe Datei. Die Messung bleibt auf diesem Gerät.")));
+            eps.iter().map(|ep| {
+                let job = s.endpoint(ep).and_then(|e| Self::job_for(s, e)).ok_or_else(not_yet)?;
+                Ok((job, i.synced.get(ep).and_then(|x| x.sessions.get(id)).cloned()))
+            }).collect::<Res<_>>()?
+        };
+        let local = local_files(&dir).map_err(|e| Fail::Local(e.to_string()))?;
+        for (j, s) in &jobs {
+            let c = &j.client;
+            let Some(s) = s.as_ref().filter(|s| s.done && !s.gone) else { return Err(not_yet()) };
+            let there = remote_files(c.list(&c.file(&format!("{}/{}", j.folder, s.remote)), "1")?.ok_or_else(not_yet)?);
+            for (name, f) in &local {
+                let uploaded = s.files.get(name).is_some_and(|k| k.same(f) && there.get(name).is_some_and(|r| r.etag == k.etag));
+                if !uploaded {
+                    return Err(not_yet());
+                }
+                // The last chance to notice: is what lies there really this file?
+                let k = &s.files[name];
+                if !k.verified {
+                    let path = format!("{}/{}/{name}", j.folder, s.remote);
+                    let sha = match c.server_sha(&path)? {
+                        Some(x) => x,
+                        None => c.fetched_sha(&path, there[name].size)?,
+                    };
+                    if sha != k.sha {
+                        return Err(Fail::Damaged(format!("{name} ist in „{}“ nicht dieselbe Datei. Die Messung bleibt auf diesem Gerät.", j.name)));
+                    }
                 }
             }
         }
         self.shared.analysis.forget(id);
         fs::remove_dir_all(&dir).map_err(|e| Fail::Local(e.to_string()))?;
         let mut i = self.inner.lock().unwrap();
-        if let Some(s) = i.synced.sessions.get_mut(id) {
-            s.place = Place::Away;
+        for x in i.synced.values_mut() {
+            if let Some(s) = x.sessions.get_mut(id) {
+                s.place = Place::Away;
+            }
         }
+        i.here_at = None;
         self.save_synced(&i.synced);
         tracing::info!("nextcloud: {id} now only in the cloud");
         Ok(())
@@ -1503,8 +1910,8 @@ impl Cloud {
 
     // --- progress -----------------------------------------------------------------
 
-    fn show(&self, id: &str, session: &str, total: u64) {
-        self.inner.lock().unwrap().current = Some(Current { id: id.into(), session: session.into(), file: String::new(), down: false, done: 0, total });
+    fn show(&self, j: &Job, id: &str, session: &str, total: u64) {
+        self.inner.lock().unwrap().current = Some(Current { id: id.into(), endpoint: j.name.clone(), session: session.into(), file: String::new(), down: false, done: 0, total });
     }
 
     fn step(&self, file: &str, down: bool, epoch: u64) -> Res<()> {
@@ -1524,20 +1931,25 @@ impl Cloud {
         }
     }
 
-    fn remember(&self, id: &str, s: &SyncedSession, epoch: u64) -> Res<()> {
+    fn remember(&self, ep: &str, id: &str, s: &SyncedSession, epoch: u64) -> Res<()> {
         let mut i = self.inner.lock().unwrap();
         // Another account or folder by now.
         if self.epoch.load(Ordering::Relaxed) != epoch {
             return Err(Fail::Cancelled);
         }
-        i.synced.sessions.insert(id.to_string(), s.clone());
+        i.synced.entry(ep.to_string()).or_default().sessions.insert(id.to_string(), s.clone());
+        i.here_at = None;
         self.save_synced(&i.synced);
         Ok(())
     }
 
     /// Without this file everything is compared again, nothing is lost.
-    fn save_synced(&self, s: &Synced) {
-        let data = serde_json::to_vec(s).unwrap_or_default();
+    fn save_synced(&self, s: &BTreeMap<String, Synced>) {
+        #[derive(Serialize)]
+        struct Out<'a> {
+            endpoints: &'a BTreeMap<String, Synced>,
+        }
+        let data = serde_json::to_vec(&Out { endpoints: s }).unwrap_or_default();
         if let Err(e) = write_private(&self.dir.join("nextcloud-sync.json"), &data) {
             tracing::warn!("nextcloud-sync.json: {e}");
         }
@@ -1665,16 +2077,22 @@ type Api = Arc<Cloud>;
 /// For the device itself only, see `remote.rs`.
 pub fn routes(cloud: Arc<Cloud>) -> Router {
     Router::new()
-        .route("/api/nextcloud", get(|State(c): State<Api>| async move { Json(c.info()) }))
+        // Reads the measurements' projects now and then: not on the async threads.
+        .route("/api/nextcloud", get(|State(c): State<Api>| ask(c, |c| Ok(c.info()))))
         .route("/api/nextcloud/login", post(login))
         .route("/api/nextcloud/cancel", post(cancel))
         .route("/api/nextcloud/link", post(link))
         .route("/api/nextcloud/settings", post(settings))
         .route("/api/nextcloud/folders", get(folders).post(new_folder))
+        .route("/api/nextcloud/hosts/remove", post(remove_host))
+        .route("/api/nextcloud/endpoints", post(save_endpoint))
+        .route("/api/nextcloud/endpoints/remove", post(remove_endpoint))
+        .route("/api/nextcloud/endpoints/default", post(set_default))
+        .route("/api/nextcloud/projects", post(save_project))
+        .route("/api/nextcloud/projects/remove", post(remove_project))
         .route("/api/nextcloud/sync", post(sync))
         .route("/api/nextcloud/fetch", post(fetch))
         .route("/api/nextcloud/evict", post(evict))
-        .route("/api/nextcloud/disconnect", post(disconnect))
         .layer(middleware::from_fn(own_page))
         .with_state(cloud)
 }
@@ -1705,14 +2123,14 @@ async fn login(State(c): State<Api>, Json(q): Json<LoginReq>) -> Response {
     ask(c, move |c| c.begin_login(&q.server).map(|l| json!({ "url": l.url }))).await
 }
 
-async fn cancel(State(c): State<Api>) -> Json<Value> {
+async fn cancel(State(c): State<Api>) -> Response {
     c.logins.fetch_add(1, Ordering::Relaxed);
     {
         let mut i = c.inner.lock().unwrap();
         i.login = None;
         i.login_error = None;
     }
-    Json(c.info())
+    ask(c, |c| Ok(c.info())).await
 }
 
 #[derive(Deserialize)]
@@ -1731,7 +2149,6 @@ async fn link(State(c): State<Api>, Json(q): Json<LinkReq>) -> Response {
 
 #[derive(Deserialize)]
 struct SettingsReq {
-    folder: Option<String>,
     auto: Option<bool>,
     wifi_only: Option<bool>,
     download: Option<bool>,
@@ -1739,36 +2156,22 @@ struct SettingsReq {
 
 async fn settings(State(c): State<Api>, Json(q): Json<SettingsReq>) -> Response {
     ask(c, move |c| {
-        let folder = q.folder.as_deref().map(folder_path).transpose()?;
-        if let Some(f) = &folder {
-            c.client()?.make_folder(f)?;
-        }
-        {
-            let mut i = c.inner.lock().unwrap();
-            let mut s = i.settings.clone();
-            if folder.is_some() {
-                s.folder = folder;
-            }
+        c.change(|s, i| {
             s.auto = q.auto.unwrap_or(s.auto);
             s.wifi_only = q.wifi_only.unwrap_or(s.wifi_only);
             s.download = q.download.unwrap_or(s.download);
-            c.save_settings(&s)?;
-            i.settings = s;
-            i.error = None;
-            i.no_space = 0;
-            if q.download.is_some() {
+            i.errors.clear();
+            i.no_space.clear();
+            if q.download == Some(false) {
                 // Also what was found already and is not here yet.
-                for s in i.synced.sessions.values_mut() {
-                    s.place = match (s.place, q.download) {
-                        (Place::Wanted, Some(false)) => Place::Away,
-                        (p, _) => p,
-                    };
+                for x in i.synced.values_mut() {
+                    for s in x.sessions.values_mut().filter(|s| s.place == Place::Wanted) {
+                        s.place = Place::Away;
+                    }
                 }
-                c.save_synced(&i.synced);
             }
-        }
-        *c.looked.lock().unwrap() = None;
-        c.poke();
+            Ok(())
+        })?;
         Ok(c.info())
     })
     .await
@@ -1776,17 +2179,18 @@ async fn settings(State(c): State<Api>, Json(q): Json<SettingsReq>) -> Response 
 
 #[derive(Deserialize)]
 struct FolderReq {
+    host: String,
     #[serde(default)]
     path: String,
 }
 
 async fn folders(State(c): State<Api>, Query(q): Query<FolderReq>) -> Response {
-    ask(c, move |c| list_folders(&c.client()?, &folder_path(&q.path)?)).await
+    ask(c, move |c| list_folders(&c.client(&q.host)?, &folder_path(&q.path)?)).await
 }
 
 async fn new_folder(State(c): State<Api>, Json(q): Json<FolderReq>) -> Response {
     ask(c, move |c| {
-        let (client, path) = (c.client()?, folder_path(&q.path)?);
+        let (client, path) = (c.client(&q.host)?, folder_path(&q.path)?);
         client.make_folder(&path)?;
         list_folders(&client, &path)
     })
@@ -1802,33 +2206,37 @@ fn list_folders(c: &Client, path: &str) -> Res<Value> {
 }
 
 #[derive(Deserialize)]
-struct SyncReq {
-    /// Compare everything again, also what counts as uploaded.
+struct EndpointReq {
     #[serde(default)]
-    full: bool,
+    id: String,
+    #[serde(default)]
+    name: String,
+    host: String,
+    folder: String,
 }
 
-async fn sync(State(c): State<Api>, Json(q): Json<SyncReq>) -> Json<Value> {
-    {
-        let mut i = c.inner.lock().unwrap();
-        i.now = true;
-        i.error = None;
-        if q.full {
-            // Where measurements are to be stays as the user decided.
-            i.synced.etag.clear();
-            for s in i.synced.sessions.values_mut() {
-                s.files.clear();
-                s.etag.clear();
-                s.done &= s.place != Place::Here;
-                s.gone = false;
-                s.bad.clear();
-            }
-            c.save_synced(&i.synced);
-        }
-    }
-    *c.looked.lock().unwrap() = None;
-    c.poke();
-    Json(c.info())
+async fn save_endpoint(State(c): State<Api>, Json(q): Json<EndpointReq>) -> Response {
+    ask(c, move |c| {
+        let id = c.save_endpoint(&q.id, &q.name, &q.host, &q.folder)?;
+        Ok(json!({ "id": id, "state": c.info() }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ProjectReq {
+    #[serde(default)]
+    id: String,
+    name: String,
+    endpoint: String,
+}
+
+async fn save_project(State(c): State<Api>, Json(q): Json<ProjectReq>) -> Response {
+    ask(c, move |c| {
+        let id = c.save_project(&q.id, &q.name, &q.endpoint)?;
+        Ok(json!({ "id": id, "state": c.info() }))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1836,30 +2244,81 @@ struct IdReq {
     id: String,
 }
 
-/// Brings a measurement from the cloud to this device.
-async fn fetch(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
+async fn remove_host(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
+    ask(c, move |c| c.remove_host(&q.id).map(|_| c.info())).await
+}
+
+async fn remove_endpoint(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
+    ask(c, move |c| c.remove_endpoint(&q.id).map(|_| c.info())).await
+}
+
+async fn set_default(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
+    ask(c, move |c| c.set_default(&q.id).map(|_| c.info())).await
+}
+
+async fn remove_project(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
+    ask(c, move |c| c.remove_project(&q.id).map(|_| c.info())).await
+}
+
+#[derive(Deserialize)]
+struct SyncReq {
+    /// Compare everything again, also what counts as uploaded.
+    #[serde(default)]
+    full: bool,
+}
+
+async fn sync(State(c): State<Api>, Json(q): Json<SyncReq>) -> Response {
     {
         let mut i = c.inner.lock().unwrap();
-        let Some(s) = i.synced.sessions.get_mut(&q.id).filter(|s| s.place != Place::Here) else {
+        i.now = true;
+        i.errors.clear();
+        i.here_at = None;
+        if q.full {
+            // Where measurements are to be stays as the user decided.
+            for x in i.synced.values_mut() {
+                x.etag.clear();
+                for s in x.sessions.values_mut() {
+                    s.files.clear();
+                    s.etag.clear();
+                    s.done &= s.place != Place::Here;
+                    s.gone = false;
+                    s.bad.clear();
+                }
+            }
+            c.save_synced(&i.synced);
+        }
+    }
+    c.looked.lock().unwrap().clear();
+    c.poke();
+    ask(c, |c| Ok(c.info())).await
+}
+
+/// Brings a measurement from the cloud to this device, from the first
+/// endpoint that has it (the default one first).
+async fn fetch(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
+    {
+        let mut guard = c.inner.lock().unwrap();
+        let i = &mut *guard;
+        let mut order: Vec<String> = i.settings.default.iter().cloned().collect();
+        order.extend(i.settings.endpoints.iter().map(|e| e.id.clone()));
+        let ok = |s: &SyncedSession| s.place != Place::Here && s.done && !s.gone;
+        let found = order.into_iter().find(|ep| i.synced.get(ep).and_then(|x| x.sessions.get(&q.id)).is_some_and(ok));
+        let Some(s) = found.and_then(|ep| i.synced.get_mut(&ep)?.sessions.get_mut(&q.id)) else {
             return err(StatusCode::NOT_FOUND, "Messung nicht gefunden");
         };
         s.place = Place::Wanted;
         s.bad.clear();
         i.now = true;
-        i.error = None;
+        i.errors.clear();
         c.save_synced(&i.synced);
     }
     c.poke();
-    Json(c.info()).into_response()
+    ask(c, |c| Ok(c.info())).await
 }
 
 /// Deletes a measurement here that is safely in the cloud.
 async fn evict(State(c): State<Api>, Json(q): Json<IdReq>) -> Response {
     ask(c, move |c| c.evict(&q.id).map(|_| c.info())).await
-}
-
-async fn disconnect(State(c): State<Api>) -> Response {
-    ask(c, |c| c.disconnect().map(|_| c.info())).await
 }
 
 #[cfg(test)]

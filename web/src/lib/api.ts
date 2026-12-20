@@ -49,6 +49,36 @@ export interface Status {
   }
 }
 
+/** A project a measurement belongs to; the name goes along for other devices. */
+export interface ProjectRef {
+  id: string
+  name: string
+}
+
+/** Where a measurement was recorded, and by whom. */
+export interface DeviceInfo {
+  id: string
+  name: string
+  operator?: string
+  os: string
+  model?: string
+  app: string
+}
+
+/** This device's settings (device.json on the server). */
+export interface DeviceSettings {
+  id: string
+  /** Empty: default_name. */
+  name: string
+  default_name: string
+  operator: string
+  /** For new measurements. */
+  projects: ProjectRef[]
+  info: DeviceInfo
+}
+
+export type SessionPatch = { name?: string; notes?: string; projects?: ProjectRef[] }
+
 export interface SessionMeta {
   id: string
   name: string
@@ -66,6 +96,8 @@ export interface SessionMeta {
   flatfields?: { from_seq: number; file: string }[]
   /** How the image was shown while measuring, from which frame on. */
   orientation?: (Orient & { from_seq: number })[]
+  projects?: ProjectRef[]
+  device?: DeviceInfo
 }
 
 export interface Timeline {
@@ -181,7 +213,7 @@ export type TrackRequest = { rois: TrackRoi[]; from?: number; to?: number; max_s
 export interface Store {
   sessions(): Promise<SessionMeta[]>
   session(id: string): Promise<{ session: SessionMeta; markers: Marker[] }>
-  updateSession(id: string, patch: { name?: string; notes?: string }): Promise<SessionMeta>
+  updateSession(id: string, patch: SessionPatch): Promise<SessionMeta>
   deleteSession(id: string): Promise<unknown>
   timeline(id: string, max?: number): Promise<Timeline>
   track(id: string, req: TrackRequest): Promise<TrackResult>
@@ -273,12 +305,14 @@ export const api = {
   /** The view was turned or mirrored during the measurement. */
   setOrientation: (o: Orient) => call<unknown>('POST', '/api/session/orientation', o),
   stopSession: () => call<SessionMeta>('POST', '/api/session/stop'),
+  device: () => call<DeviceSettings>('GET', '/api/device'),
+  setDevice: (patch: { name?: string; operator?: string; projects?: ProjectRef[] }) => call<DeviceSettings>('POST', '/api/device', patch),
   marker: (label: string, kind: string, note = '', sensors?: Record<string, unknown>) =>
     call<Marker>('POST', '/api/session/marker', { label, kind, note, sensors }),
   sensors: (data: Record<string, unknown>) => call<void>('POST', '/api/session/sensors', data),
   // Stored measurements: through the store (server or browser).
   sessions: () => store.sessions(),
-  updateSession: (id: string, patch: { name?: string; notes?: string }) => store.updateSession(id, patch),
+  updateSession: (id: string, patch: SessionPatch) => store.updateSession(id, patch),
   deleteSession: (id: string) => store.deleteSession(id),
   timeline: (id: string, max = 1500) => store.timeline(id, max),
   track: (id: string, req: TrackRequest) => store.track(id, req),

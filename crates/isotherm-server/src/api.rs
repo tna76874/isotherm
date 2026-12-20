@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use isotherm_core::{HEIGHT, WIDTH};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::analysis::{self, TrackReq};
 use crate::capture::{now_ms, Shared};
@@ -21,6 +21,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/status", get(status))
         .route("/api/diagnostics", get(diagnostics))
+        .route("/api/device", get(get_device).post(set_device))
         .route("/api/calibrate", post(calibrate))
         .route(
             "/api/correction",
@@ -174,6 +175,47 @@ async fn clear_correction(State(s): State<Shared>) -> Response {
     }
 }
 
+fn device_json(d: &crate::device::Device) -> Value {
+    json!({
+        "id": d.id,
+        "name": d.name,
+        "default_name": crate::device::default_name(),
+        "operator": d.operator,
+        "projects": d.projects,
+        "info": d.info(),
+    })
+}
+
+async fn get_device(State(s): State<Shared>) -> Json<Value> {
+    Json(device_json(&s.device.get()))
+}
+
+#[derive(Deserialize)]
+struct DeviceReq {
+    name: Option<String>,
+    operator: Option<String>,
+    /// For new measurements.
+    projects: Option<Vec<session::ProjectRef>>,
+}
+
+async fn set_device(State(s): State<Shared>, Json(q): Json<DeviceReq>) -> Response {
+    let res = s.device.update(|d| {
+        if let Some(n) = q.name {
+            d.name = n.trim().chars().take(80).collect();
+        }
+        if let Some(o) = q.operator {
+            d.operator = o.trim().chars().take(80).collect();
+        }
+        if let Some(p) = q.projects {
+            d.projects = p;
+        }
+    });
+    match res {
+        Ok(d) => Json(device_json(&d)).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 #[derive(Deserialize)]
 struct StartReq {
     #[serde(default)]
@@ -184,6 +226,8 @@ struct StartReq {
     every: Option<u32>,
     /// How the image is shown now: `{turn, flip}`.
     orientation: Option<session::Orientation>,
+    /// Projects of the new measurement; missing: those chosen for this device.
+    projects: Option<Vec<session::ProjectRef>>,
 }
 
 async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Response {
@@ -212,6 +256,12 @@ async fn start_session(State(s): State<Shared>, Json(req): Json<StartReq>) -> Re
         ff.as_deref().map(|b| (b, from)),
     ) {
         Ok(mut rec) => {
+            let device = s.device.get();
+            rec.meta.device = Some(device.info());
+            rec.meta.projects = session::clean_projects(&req.projects.unwrap_or(device.projects));
+            if let Err(e) = rec.write_meta() {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
             if let Some(o) = req.orientation.filter(|o| o.turn < 4) {
                 let o = session::Orientation { from_seq: from, ..o };
                 if let Err(e) = rec.set_orientation(o) {
@@ -563,6 +613,7 @@ async fn get_session(State(s): State<Shared>, Path(id): Path<String>) -> Respons
 struct PatchReq {
     name: Option<String>,
     notes: Option<String>,
+    projects: Option<Vec<session::ProjectRef>>,
 }
 
 async fn patch_session(
@@ -583,13 +634,16 @@ async fn patch_session(
             if let Some(n) = &req.notes {
                 rec.meta.notes = n.clone();
             }
+            if let Some(p) = &req.projects {
+                rec.meta.projects = session::clean_projects(p);
+            }
             return match rec.write_meta() {
                 Ok(()) => Json(rec.meta.clone()).into_response(),
                 Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
             };
         }
     }
-    match session::update_meta(&dir, req.name.as_deref(), req.notes.as_deref()) {
+    match session::update_meta(&dir, req.name.as_deref(), req.notes.as_deref(), req.projects.as_deref()) {
         Ok(m) => Json(m).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

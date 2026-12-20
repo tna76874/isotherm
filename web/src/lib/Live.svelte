@@ -9,6 +9,7 @@
   import { layout } from './layout.svelte'
   import Section from './Section.svelte'
   import Remote from './Remote.svelte'
+  import NewProjects from './NewProjects.svelte'
   import { command, isClient, onRemoteState, remote, serveRemote } from './remote.svelte'
   import { pack, runCommon, unpack } from './mirror.svelte'
   import { toC, fromC } from './protocol'
@@ -729,6 +730,7 @@
           <button class="big start" onclick={simpleStart} disabled={!status?.camera.connected || starting}>
             <span class="icon">●</span> Messung starten
           </button>
+          <NewProjects />
           {#if lastStopped}
             <div class="saved">
               ✓ Messung gespeichert.
@@ -789,6 +791,7 @@
           </select>
         </label>
         <label>Ort <input bind:value={place} placeholder="optional, z. B. Prüfstand 2" /></label>
+        <NewProjects />
         {#if cameraSupported()}
           <label class="check" title="Bei laufender Kamera wird zu jedem gespeicherten Wärmebild ein Kamerabild mitgespeichert, samt Lage unter dem Wärmebild: so oft wie möglich in voller Auflösung, dazwischen verkleinert."
             ><input type="checkbox" bind:checked={camrec.auto} onchange={saveCamrecSettings} /> Kamerabild mitspeichern (je Wärmebild)</label

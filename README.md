@@ -319,6 +319,30 @@ Messungen auf dem Gerät von selbst gleich.
 2. **Ordner wählen** (oder anlegen). Fertig. Messungen, die dort schon liegen,
    kommen auch auf dieses Gerät.
 
+**Mehrere Nextclouds, Ordner und Projekte.** Im Dialog ☁ Nextcloud:
+
+- **Nextcloud-Konten:** beliebig viele, auf verschiedenen Servern oder mit
+  verschiedenen Benutzern (**+ Konto**).
+- **Speicherorte:** ein Konto plus ein Ordner darin, zusammengeklickt aus den
+  eingerichteten Konten (**+ Speicherort**). Mehrere Speicherorte im selben
+  Konto sind möglich. Einer ist der **Standard (★)**.
+- **Projekte:** jedes Projekt hat genau einen Speicherort. Eine Messung kann zu
+  einem oder mehreren Projekten gehören und kommt dann in den Speicherort jedes
+  ihrer Projekte; ohne Projekt in den Standard-Speicherort. Projekte für neue
+  Messungen wählt man im Live-Bild unter dem Start-Knopf (▣), für eine
+  gespeicherte Messung in der Auswertung („Projekt zuordnen“).
+- Eine Messung, die ein anderes Gerät in einen Speicherort gelegt hat, wird mit
+  diesem Speicherort abgeglichen; ihre Projekte übernimmt dieses Gerät mit
+  diesem Speicherort, falls es sie noch nicht kennt.
+- Wird ein Speicherort oder Konto entfernt, gehen seine Projekte in den
+  Standard-Speicherort; in der Nextcloud wird nichts gelöscht.
+
+**Wer hat gemessen?** Jede neue Messung vermerkt in `session.json` unter
+`device` das Gerät (feste Geräte-ID, Gerätename, System, Handymodell,
+Isotherm-Version) und, falls angegeben, wer misst. Gerätename und Name stellt
+man im Dialog ☁ Nextcloud unter **Dieses Gerät** ein; die Auswertung zeigt beides
+(📱), und die Suche findet Messungen auch danach und nach Projektnamen.
+
 | | |
 |---|---|
 | **Wann** | von selbst, sobald eine Messung beendet ist (nicht schon während der Aufnahme), und nach jeder Änderung, auf dem Handy **nur über WLAN** (abschaltbar). Abgebrochene Übertragungen gehen dort weiter, wo sie waren. |
@@ -802,7 +826,7 @@ for _, m in marks.iterrows():
 | GET | `/api/diagnostics` | Version, System, letzte Logzeilen (für Fehlerberichte) |
 | POST | `/api/calibrate` | `{frames, radius}`, wartet bis fertig, liefert Bericht |
 | POST/DELETE | `/api/correction` | `{enabled}` / Kalibrierung löschen |
-| POST | `/api/session/start` | `{name, notes, every}` |
+| POST | `/api/session/start` | `{name, notes, every, projects?}` (ohne `projects`: die für neue Messungen gewählten) |
 | POST | `/api/session/marker` | `{label, kind, note, sensors?}` |
 | POST | `/api/session/sensors` | beliebiges JSON-Objekt → eine Zeile in `sensors.jsonl` (mit `seq`, `server_ms`) |
 | PUT | `/api/sessions/{id}/files/{name}` | nachträglich schreiben: `camera.jsonl`, `camera.orig.jsonl` (nur einmal), `transcript.json`, `ocr.json`; erneuert `frames.csv`/`README.md` |
@@ -814,15 +838,16 @@ for _, m in marks.iterrows():
 | POST | `/api/session/stop` | |
 | GET | `/api/sessions` | Liste |
 | GET/POST | `/api/remote` | Fernsteuerung: Zustand mit Port, Adressen und Code / `{on, protect}` (nur am Gerät selbst); andere Geräte melden sich mit `/?code=…` an |
-| GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes}` / löschen |
+| GET/PATCH/DELETE | `/api/sessions/{id}` | Metadaten + Markierungen / `{name, notes, projects}` / löschen |
 | GET | `/api/sessions/{id}/timeline?max=1500` | Min/Mittel/Max über die Zeit |
 | GET | `/api/sessions/{id}/frames/{i}[?raw=1]` | Einzelbild als `ISO1`-Paket |
 | POST | `/api/sessions/{id}/track` | `{rois:[{kind,x,y,r,w,h,follow}], from, to, max_samples, corrected}` |
 | GET/PUT | `/api/sessions/{id}/analysis` | gespeicherte Auswertung |
 | GET | `/api/sessions/{id}/archive?size=…` | Größe des `.tar`, Anzahl der Teile bei `size` Bytes je Teil und ein `tag` für genau diesen Stand |
 | GET | `/api/sessions/{id}/download[?size=…&part=1…&tag=…]` | alle Dateien als `.tar`, oder ein Teil davon (409, wenn sich seit `tag` etwas geändert hat) |
-| GET | `/api/nextcloud` | Abgleich: Konto, Ordner, Fortschritt, Fehler, Messungen nur in der Cloud (nicht über die Fernsteuerung) |
-| POST | `/api/nextcloud/…` | `login {server}`, `link {code}`, `cancel`, `settings {folder, auto, wifi_only, download}`, `folders {path}`, `sync {full}`, `fetch {id}`, `evict {id}` (vom Gerät löschen), `disconnect` |
+| GET | `/api/nextcloud` | Abgleich: Konten, Speicherorte, Projekte, Fortschritt, Fehler, Messungen nur in der Cloud (nicht über die Fernsteuerung) |
+| POST | `/api/nextcloud/…` | `login {server}`, `link {code}`, `cancel`, `settings {auto, wifi_only, download}`, `folders {host, path}`, `hosts/remove {id}`, `endpoints {id?, name, host, folder}`, `endpoints/remove {id}`, `endpoints/default {id}`, `projects {id?, name, endpoint}`, `projects/remove {id}`, `sync {full}`, `fetch {id}`, `evict {id}` (vom Gerät löschen) |
+| GET/POST | `/api/device` | Dieses Gerät: Name, wer misst, Projekte für neue Messungen `{name, operator, projects}` |
 
 ## Lizenz
 

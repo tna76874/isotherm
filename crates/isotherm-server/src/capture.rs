@@ -93,6 +93,8 @@ pub struct Shared {
     pub data_dir: PathBuf,
     pub analysis: Arc<crate::analysis::Cache>,
     pub storage: Arc<Mutex<crate::storage::Storage>>,
+    /// Who records (see device.rs); in memory only until `serve` loads it.
+    pub device: Arc<crate::device::Store>,
 }
 
 impl Shared {
@@ -105,6 +107,7 @@ impl Shared {
             data_dir,
             analysis: Arc::default(),
             storage: Arc::default(),
+            device: Arc::default(),
         }
     }
 

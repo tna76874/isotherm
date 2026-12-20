@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! <data>/sessions/2026-12-18_1530_pruefstand-2/
-//!   session.json        metadata (name, notes, camera, times, counts)
+//!   session.json        metadata (name, notes, camera, device, projects, times, counts)
 //!   frames.isr          raw frames, lossless (see isotherm_core::record)
 //!   markers.jsonl       one JSON object per marker (room, finding, note)
 //!   sensors.jsonl       phone sensors about once a second: orientation, GPS,
@@ -40,6 +40,36 @@ pub struct Camera {
     pub bus: Option<String>,
 }
 
+/// A project a measurement belongs to. The name goes along, so that another
+/// device can show it even if it does not know the project yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Where a measurement was recorded, and by whom.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// Stays the same for one installation, also if the name changes.
+    pub id: String,
+    /// As set by the user, else the computer's or phone's name.
+    pub name: String,
+    /// The person measuring, if given.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub operator: String,
+    /// Operating system and processor, e.g. "android aarch64".
+    #[serde(default)]
+    pub os: String,
+    /// Phone model, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Isotherm version.
+    #[serde(default)]
+    pub app: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionMeta {
     pub format: String,
@@ -70,6 +100,12 @@ pub struct SessionMeta {
     /// phone was turned. Empty in recordings made before this was stored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orientation: Vec<Orientation>,
+    /// Projects it belongs to; each project has its place in a Nextcloud.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ProjectRef>,
+    /// Recorded with; missing in measurements made before this was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceInfo>,
 }
 
 /// Upright view of the sensor image: mirrored first, then turned clockwise.
@@ -212,7 +248,7 @@ pub fn local_time(ms: u64) -> String {
         .unwrap_or_default()
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let mut s = String::new();
     for c in name.to_lowercase().chars() {
         let c = match c {
@@ -283,6 +319,8 @@ impl Recorder {
             markers: 0,
             flatfields: Vec::new(),
             orientation: Vec::new(),
+            projects: Vec::new(),
+            device: None,
         };
 
         let counters = Arc::new(Mutex::new(Counters::default()));
@@ -546,8 +584,8 @@ pub fn list(data: &Path) -> Vec<SessionMeta> {
     v
 }
 
-/// Changes name and notes of a stored session (not the directory name).
-pub fn update_meta(dir: &Path, name: Option<&str>, notes: Option<&str>) -> io::Result<SessionMeta> {
+/// Changes name, notes and projects of a stored session (not the directory name).
+pub fn update_meta(dir: &Path, name: Option<&str>, notes: Option<&str>, projects: Option<&[ProjectRef]>) -> io::Result<SessionMeta> {
     let mut meta = read_meta(dir)?;
     if let Some(n) = name {
         let n = n.trim();
@@ -560,11 +598,26 @@ pub fn update_meta(dir: &Path, name: Option<&str>, notes: Option<&str>) -> io::R
     if let Some(n) = notes {
         meta.notes = n.into();
     }
+    if let Some(p) = projects {
+        meta.projects = clean_projects(p);
+    }
     let json = serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?;
     let tmp = dir.join("session.json.tmp");
     fs::write(&tmp, json)?;
     fs::rename(tmp, dir.join("session.json"))?;
     Ok(meta)
+}
+
+/// Each project once, without empty ids.
+pub fn clean_projects(p: &[ProjectRef]) -> Vec<ProjectRef> {
+    let mut out: Vec<ProjectRef> = Vec::new();
+    for p in p {
+        let id = p.id.trim();
+        if !id.is_empty() && out.iter().all(|o| o.id != id) {
+            out.push(ProjectRef { id: id.into(), name: p.name.trim().into() });
+        }
+    }
+    out
 }
 
 /// Total size of the files in a session directory.
