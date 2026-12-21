@@ -175,6 +175,8 @@ pub fn run(filter: Option<String>, shared: &Shared) {
             s.device = Some(cam.link.clone());
             s.card = Some(cam.name.clone());
             s.bus = Some("Media Foundation".into());
+            s.usb = crate::cameras::UsbInfo::from_windows_link(&cam.link);
+            s.kind = Some(crate::cameras::Kind::Uvc256);
             s.error = None;
         });
         let err = loop {

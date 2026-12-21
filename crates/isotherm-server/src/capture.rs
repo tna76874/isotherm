@@ -88,6 +88,14 @@ pub struct Status {
     pub device: Option<String>,
     pub card: Option<String>,
     pub bus: Option<String>,
+    /// USB identity of the camera, as it reports itself.
+    pub usb: Option<crate::cameras::UsbInfo>,
+    /// Which model it is (id of cameras.rs), if known.
+    #[serde(skip)]
+    pub kind: Option<crate::cameras::Kind>,
+    /// What an InfiRay module says about itself and its measuring settings
+    /// (infiray.rs), read once when it connects.
+    pub module: Option<serde_json::Value>,
     pub frames: u64,
     pub fps: f32,
     pub error: Option<String>,
@@ -103,6 +111,9 @@ pub struct Shared {
     pub storage: Arc<Mutex<crate::storage::Storage>>,
     /// Who records (see device.rs); in memory only until `serve` loads it.
     pub device: Arc<crate::device::Store>,
+    /// Where the server saves downloads itself (desktop window), and how far.
+    pub save_dir: Option<PathBuf>,
+    pub saving: Arc<Mutex<crate::api::SaveState>>,
 }
 
 impl Shared {
@@ -116,6 +127,8 @@ impl Shared {
             analysis: Arc::default(),
             storage: Arc::default(),
             device: Arc::default(),
+            save_dir: None,
+            saving: Arc::default(),
         }
     }
 
@@ -126,6 +139,9 @@ impl Shared {
             card: s.card.clone(),
             bus: s.bus.clone(),
             radiometry: s.radiometry.clone(),
+            usb: s.usb.clone(),
+            model: s.kind.and_then(|k| crate::cameras::model(s.usb.as_ref(), k)),
+            module: s.module.clone(),
         }
     }
 
@@ -224,6 +240,7 @@ pub fn picture_packet(seq: u32, time_ms: u64, jpeg: &[u8]) -> Vec<u8> {
 /// says stop; returns why it ended.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn run_flir(fd: std::os::fd::OwnedFd, name: &str, shared: &Shared, counter: &mut Counter, go_on: &dyn Fn() -> bool) -> String {
+    let usb = crate::uvc::usb_info(std::os::fd::AsRawFd::as_raw_fd(&fd));
     let mut cam = match crate::flirone::FlirOne::open(fd) {
         Ok(c) => c,
         Err(e) => return format!("FLIR ONE: {e}"),
@@ -236,6 +253,8 @@ fn run_flir(fd: std::os::fd::OwnedFd, name: &str, shared: &Shared, counter: &mut
         s.device = Some(name.to_string());
         s.card = Some("FLIR ONE".into());
         s.bus = None;
+        s.usb = usb;
+        s.kind = Some(crate::cameras::Kind::FlirOne);
         s.error = None;
     });
     let mut r = flirone::Radiometry::default();
@@ -486,8 +505,13 @@ fn run_camera(source: Source, shared: &Shared) {
             s.device = Some(path.display().to_string());
             s.card = Some(dev.info.card.clone());
             s.bus = Some(dev.info.bus.clone());
+            s.usb = crate::uvc::usb_info_sysfs(&path);
+            s.kind = Some(crate::cameras::Kind::Uvc256);
+            s.module = None;
             s.error = None;
         });
+        let module = crate::infiray::read_v4l2(shared.status.lock().unwrap().usb.as_ref());
+        shared.set_status(|s| s.module = module);
 
         let mut timeouts = 0;
         let err = loop {
@@ -616,6 +640,9 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
             }
             continue;
         }
+        let usb = uvc::usb_info(std::os::fd::AsRawFd::as_raw_fd(&fd));
+        // Only reading; before streaming, so it cannot disturb the pictures.
+        let module = crate::infiray::read_fd(std::os::fd::AsRawFd::as_raw_fd(&fd), usb.as_ref());
         let mut cam = match uvc::Camera::open(fd, WIDTH as u16, UVC_HEIGHT as u16) {
             Ok(c) => c,
             Err(e) => {
@@ -636,6 +663,9 @@ fn run_usb(from: UsbFrom, shared: &Shared) {
             s.device = Some(name.clone());
             s.card = Some("USB-Wärmebildkamera".into());
             s.bus = None;
+            s.usb = usb.clone();
+            s.kind = Some(crate::cameras::Kind::Uvc256);
+            s.module = module.clone();
             s.error = None;
         });
         let res = cam.stream(Duration::from_secs(3), |buf| {

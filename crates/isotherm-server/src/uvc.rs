@@ -764,6 +764,65 @@ impl Drop for Camera {
     }
 }
 
+/// The USB identity of the device behind a usbdevfs descriptor: the device
+/// descriptor and its strings (manufacturer, product, serial number), read
+/// with standard GET_DESCRIPTOR requests. Before the camera is opened.
+pub fn usb_info(fd: RawFd) -> Option<crate::cameras::UsbInfo> {
+    let d = read_descriptors(fd).ok()?;
+    let mut info = crate::cameras::UsbInfo::from_device_descriptor(d.get(..18)?, "usb")?;
+    let string = |index: u8| -> Option<String> {
+        if index == 0 {
+            return None;
+        }
+        let mut buf = [0u8; 255];
+        let mut c = CtrlTransfer {
+            request_type: 0x80,
+            request: 6, // GET_DESCRIPTOR
+            value: (3 << 8) | index as u16,
+            index: 0x0409, // English (US), what nearly every device has
+            length: buf.len() as u16,
+            timeout: 500,
+            data: buf.as_mut_ptr() as *mut _,
+        };
+        let n = unsafe { libc::ioctl(fd, USBDEVFS_CONTROL as _, &mut c as *mut CtrlTransfer) };
+        if n < 2 {
+            return None;
+        }
+        let len = (buf[0] as usize).min(n as usize);
+        let units: Vec<u16> = buf[2..len].as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes(*p)).collect();
+        let s = String::from_utf16_lossy(&units).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    };
+    info.manufacturer = string(d[14]);
+    info.product = string(d[15]);
+    info.serial = string(d[16]);
+    Some(info)
+}
+
+/// The USB identity of a video device (/dev/videoN) from sysfs: the kernel's
+/// copy of the descriptors of the USB device it belongs to.
+pub fn usb_info_sysfs(video: &std::path::Path) -> Option<crate::cameras::UsbInfo> {
+    let name = video.file_name()?.to_str()?;
+    let mut dir = std::fs::canonicalize(format!("/sys/class/video4linux/{name}/device")).ok()?;
+    let read = |dir: &std::path::Path, f: &str| std::fs::read_to_string(dir.join(f)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    // The interface's folder; the device with idVendor is above it.
+    for _ in 0..4 {
+        if let (Some(v), Some(p)) = (read(&dir, "idVendor"), read(&dir, "idProduct")) {
+            return Some(crate::cameras::UsbInfo {
+                vendor_id: v,
+                product_id: p,
+                release: read(&dir, "bcdDevice").and_then(|b| u16::from_str_radix(&b, 16).ok()).map(crate::cameras::bcd),
+                manufacturer: read(&dir, "manufacturer"),
+                product: read(&dir, "product"),
+                serial: read(&dir, "serial"),
+                source: "sysfs".into(),
+            });
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
 /// Finds the thermal camera (USB id 0bda:5830) on desktop Linux and returns
 /// its usbdevfs node, e.g. /dev/bus/usb/001/007.
 pub fn find_device(vid: u16, pid: u16) -> Option<std::path::PathBuf> {

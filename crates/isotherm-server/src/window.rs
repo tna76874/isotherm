@@ -2,7 +2,7 @@
 //! WebKitGTK on Linux (also inside the Flatpak, where no browser of the host
 //! can be started). Blocks until the window is closed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -13,15 +13,7 @@ use wry::{WebContext, WebViewBuilder};
 
 use crate::ui::Ui;
 
-/// Where downloads (CSV, photos, raw data) go: ~/Downloads/Isotherm.
-fn download_dir() -> PathBuf {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let downloads = std::env::var_os("XDG_DOWNLOAD_DIR")
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join("Downloads")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    downloads.join("Isotherm")
-}
+use crate::launch::download_dir;
 
 /// Forwards uncaught errors, rejected promises and console.error/warn to the
 /// IPC handler (and so to the log).

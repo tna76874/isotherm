@@ -5,8 +5,14 @@ declare global {
   interface Window {
     IsothermAndroid?: {
       saveFile(name: string, mime: string, base64: string): void
-      /** JSON array of {url, name}: one after another. */
-      download(list: string): void
+      /**
+       * JSON array of {url, name, bytes?}: one after another. Newer apps
+       * return "" or why not (e.g. already busy); progress: downloadState().
+       */
+      download(list: string): string | void
+      /** JSON {active, done, total, current, files, error, dir}. */
+      downloadState?(): string
+      downloadCancel?(): void
       openUrl(url: string): void
       openPermissions?(): void
       permissions?(): string
@@ -47,10 +53,35 @@ export async function saveBlob(name: string, blob: Blob) {
 /** File name of a measurement's raw data, or of one part of it. */
 export const partName = (id: string, part: number | null) => `isotherm-${id}.tar${part ? `.${String(part).padStart(3, '0')}` : ''}`
 
+/** How far saving is, where the app or the server does it itself. */
+export interface SaveProgress {
+  active: boolean
+  /** Bytes written and to write, all files together. */
+  done: number
+  total: number
+  current: string
+  /** Files finished. */
+  files: string[]
+  error: string | null
+  /** Where they go (folder, as the system names it). */
+  dir: string
+}
+
+/**
+ * Who saves: 'tracked' – the Android app or the server of the desktop
+ * window, with progress via saveProgress(); 'browser' – the browser's own
+ * download (its download bar shows how far).
+ */
+export type SaveWay = 'tracked' | 'browser'
+
 /** Downloads from the server (large files: streamed, not held in memory). */
-export async function saveUrls(files: { url: string; name: string }[]) {
+export async function saveUrls(files: { url: string; name: string; bytes?: number }[]): Promise<SaveWay> {
   const bridge = window.IsothermAndroid
-  if (bridge) return bridge.download(JSON.stringify(files.map((f) => ({ ...f, url: new URL(f.url, location.href).href }))))
+  if (bridge) {
+    const r = bridge.download(JSON.stringify(files.map((f) => ({ ...f, url: new URL(f.url, location.href).href }))))
+    if (r) throw new Error(r)
+    return bridge.downloadState ? 'tracked' : 'browser'
+  }
   for (const [i, f] of files.entries()) {
     // Started at once, browsers drop some.
     if (i) await new Promise((r) => setTimeout(r, 800))
@@ -61,6 +92,29 @@ export async function saveUrls(files: { url: string; name: string }[]) {
     a.click()
     a.remove()
   }
+  return 'browser'
+}
+
+/** Progress of the saving that runs (Android app or desktop window), or null. */
+export async function saveProgress(): Promise<SaveProgress | null> {
+  const bridge = window.IsothermAndroid
+  if (bridge) return bridge.downloadState ? (JSON.parse(bridge.downloadState()) as SaveProgress) : null
+  const r = await fetch('/api/save').catch(() => null)
+  const j = r?.ok ? await r.json() : null
+  return j?.available ? (j as SaveProgress) : null
+}
+
+export async function cancelSave() {
+  const bridge = window.IsothermAndroid
+  if (bridge) return bridge.downloadCancel?.()
+  await fetch('/api/save', { method: 'DELETE' })
+}
+
+/** The server saves itself (desktop window: no download bar there). */
+export async function serverSaves(): Promise<boolean> {
+  if (window.IsothermAndroid) return false
+  const r = await fetch('/api/save').catch(() => null)
+  return !!(r?.ok && (await r.json()).available)
 }
 
 /** Opens another web site, in the browser also from within the app. */

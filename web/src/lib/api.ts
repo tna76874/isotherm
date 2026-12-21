@@ -1,5 +1,5 @@
 import type { Orient } from './orient'
-import { partName, saveUrls } from './save'
+import { partName, saveUrls, serverSaves, type SaveWay } from './save'
 export interface CameraStatus {
   connected: boolean
   device: string | null
@@ -98,12 +98,77 @@ export interface SessionMeta {
   dropped: number
   markers: number
   record_every: number
-  camera?: { device: string | null; card: string | null; radiometry?: string }
+  camera?: { device: string | null; card: string | null; radiometry?: string; usb?: UsbInfo; model?: CameraModel; module?: CameraModule }
   flatfields?: { from_seq: number; file: string }[]
   /** How the image was shown while measuring, from which frame on. */
   orientation?: (Orient & { from_seq: number })[]
   projects?: ProjectRef[]
   device?: DeviceInfo
+  /** Part of another measurement (made with "Ausschnitt"). */
+  excerpt?: { of: string; from_ms: number; to_ms: number; every: number; pictures: boolean; sound: boolean; sensors: boolean; numpy?: boolean; created: string }
+}
+
+/** USB identity as the camera reports it. */
+export interface UsbInfo {
+  vendor_id: string
+  product_id: string
+  release?: string
+  manufacturer?: string
+  product?: string
+  serial?: string
+  source: string
+}
+
+/** What is known of the camera model (server: cameras.rs, docs/kameras.md). */
+/** What an InfiRay module reported about itself when it connected (infiray.rs). */
+export interface CameraModule {
+  read_at?: string
+  info?: Record<string, { text?: string; hex: string }>
+  settings?: Record<string, { raw: number; value?: number | string; unit?: string }>
+  errors?: string[]
+}
+
+/** Short text of the module's settings, for a tooltip. */
+export function moduleText(m: CameraModule): string {
+  const s = m.settings ?? {}
+  const i = m.info ?? {}
+  const v = (k: string) => (s[k] ? String(s[k].value ?? s[k].raw) : null)
+  const parts = [
+    i.fw_build_version?.text && `Firmware ${i.fw_build_version.text}`,
+    i.serial_number?.text && `Seriennr. (Modul) ${i.serial_number.text}`,
+    v('gain') && `Verstärkung ${v('gain') === 'high' ? 'hoch' : v('gain') === 'low' ? 'niedrig' : v('gain')}`,
+    v('emissivity') && `Emissionsgrad in der Kamera ${v('emissivity')}`,
+    v('reflected_temperature') && `reflektierte Temp. ${v('reflected_temperature')} °C`,
+    v('air_temperature') && `Lufttemp. ${v('air_temperature')} °C`,
+    v('transmission') && `Transmission ${v('transmission')}`,
+    v('distance') && `Entfernung ${v('distance')} m`,
+  ].filter(Boolean)
+  if (!parts.length) return `Kamera-Einstellungen nicht lesbar${m.errors?.length ? `: ${m.errors[0]}` : ''}`
+  return `Ausgelesen ${m.read_at ?? ''}: ${parts.join(', ')}`
+}
+
+export interface CameraModel {
+  id: string
+  name: string
+  identified_by: string
+  identification_note?: string
+  datasheet: Record<string, string | number>
+  temperature_method: string
+  vendor_documented: boolean
+  sources: { title: string; url: string; used_for: string; checked: string }[]
+  docs: string
+}
+
+/** Options of an excerpt (server: excerpt.rs). */
+export interface ExcerptOptions {
+  from_ms?: number
+  to_ms?: number
+  every: number
+  pictures: boolean
+  sound: boolean
+  sensors: boolean
+  counts: boolean
+  numpy: boolean
 }
 
 export interface Timeline {
@@ -208,6 +273,7 @@ function httpImport(file: Blob, onProgress: (fraction: number) => void): Promise
 const mediaPath = (id: string, name: string) =>
   `/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`
 const sid = (id: string) => encodeURIComponent(id)
+const archiveBase = (id: string, excerpt?: string) => (excerpt ? `/api/excerpts/${encodeURIComponent(excerpt)}` : `/api/sessions/${sid(id)}`)
 
 export type TrackRequest = { rois: TrackRoi[]; from?: number; to?: number; max_samples?: number; corrected?: boolean }
 
@@ -227,10 +293,15 @@ export interface Store {
   putAnalysis(id: string, data: unknown): Promise<unknown>
   /** Frame packet (protocol.ts), or null. */
   frame(id: string, index: number, raw?: boolean): Promise<ArrayBuffer | null>
-  /** Size of the raw data as .tar, and how many parts of `size` bytes it makes (null: one file). */
-  archive(id: string, size: number | null): Promise<{ bytes: number; parts: number; tag: string }>
+  /**
+   * Size of the raw data as .tar, and how many parts of `size` bytes it makes
+   * (null: one file). `excerpt`: of that excerpt instead (key from excerpt()).
+   */
+  archive(id: string, size: number | null, excerpt?: string): Promise<{ bytes: number; parts: number; tag: string; id?: string }>
   /** Saves the raw data on the device: these parts (from 1). `tag`: from archive(). */
-  download(id: string, size: number | null, parts: number[], tag: string): Promise<void>
+  download(id: string, size: number | null, parts: number[], tag: string, excerpt?: string): Promise<SaveWay>
+  /** Makes a part of a measurement into one of its own, to download (not in the web viewer). */
+  excerpt?(id: string, o: ExcerptOptions): Promise<{ key: string; session: SessionMeta }>
   importSession(file: Blob, onProgress: (fraction: number) => void): Promise<string>
   /** Text of a media file, or null when the session has none. */
   mediaText(id: string, name: string): Promise<string | null>
@@ -261,14 +332,25 @@ const serverStore: Store = {
     const r = await fetch(`/api/sessions/${sid(id)}/frames/${index}${raw ? '?raw=1' : ''}`)
     return r.ok ? r.arrayBuffer() : null
   },
-  archive: (id, size) => call('GET', `/api/sessions/${sid(id)}/archive${size ? `?size=${size}` : ''}`),
-  async download(id, size, parts, tag) {
-    const base = `/api/sessions/${sid(id)}/download`
-    if (!size) return saveUrls([{ url: base, name: partName(id, null) }])
+  archive: (id, size, excerpt) => call('GET', `${archiveBase(id, excerpt)}/archive${size ? `?size=${size}` : ''}`),
+  async download(id, size, parts, tag, excerpt) {
+    const base = `${archiveBase(id, excerpt)}/download`
     // Asked for once more: a broken answer would only be seen in the file.
-    if ((await this.archive(id, size)).tag !== tag) throw new Error('Die Messung wurde inzwischen geändert. Bitte alle Teile noch einmal laden.')
-    await saveUrls(parts.map((n) => ({ url: `${base}?size=${size}&part=${n}&tag=${tag}`, name: partName(id, n) })))
+    const now = await this.archive(id, size, excerpt)
+    if (now.tag !== tag) throw new Error('Die Messung wurde inzwischen geändert. Bitte alle Teile noch einmal laden.')
+    const name = now.id ?? id
+    // Desktop window: the server writes the files itself and reports how far.
+    if (await serverSaves()) {
+      await call('POST', '/api/save', { session: excerpt ? undefined : id, excerpt, size: size ?? undefined, parts: size ? parts : undefined, tag })
+      return 'tracked'
+    }
+    if (!size) return saveUrls([{ url: base, name: partName(name, null), bytes: now.bytes }])
+    const total = now.bytes
+    return saveUrls(
+      parts.map((n) => ({ url: `${base}?size=${size}&part=${n}&tag=${tag}`, name: partName(name, n), bytes: Math.max(0, Math.min(size, total - (n - 1) * size)) })),
+    )
   },
+  excerpt: (id, o) => call('POST', `/api/sessions/${sid(id)}/excerpt`, o),
   importSession: httpImport,
   async mediaText(id, name) {
     // Files written afterwards (camera.jsonl, transcript.json): never from the cache.

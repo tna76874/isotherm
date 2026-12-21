@@ -586,7 +586,10 @@ data/
     index.bin                         Bildindex für die Auswertung (Cache, wird neu erzeugt)
 ```
 
-Temperatur: `°C = raw / 64 − 273.15`. Speicherbedarf mit echten Daten etwa
+Temperatur: `°C = raw / 64 − 273.15`. Welche Kamera eine Messung aufgenommen
+hat (USB-Kennung, Seriennummer, Modell mit Datenblattwerten) steht in
+`session.json` unter `camera`; wie jede Kamera ihre Temperaturen misst, mit
+Quellen: [docs/kameras.md](docs/kameras.md). Speicherbedarf mit echten Daten etwa
 53 kB pro Bild, bei 25 fps rund 4,8 GB pro Stunde (Aufnahmerate 5 fps oder 1 fps
 in der Oberfläche wählbar). Wird die Platte zu langsam, werden Bilder verworfen
 und in `dropped` gezählt; das Livebild läuft weiter.
@@ -688,6 +691,9 @@ Geprüft mit einer Aufnahme (73 Bilder): Mit den Gen-3-Werten trifft die Kurve
 den Spotmeter der Kamera über 25–36 °C mit ±0,03 K Streuung; mit den oft
 zitierten Werten der FLIR ONE Gen 2 liegt sie fast 5 K daneben. Grenze ist die
 Kamera selbst: FLIR gibt für den Sensor ±5 K (bzw. ±5 %) an.
+
+Ausführlich, mit Datenblattwerten und allen Quellen samt Seitenzahlen:
+[docs/kameras.md](docs/kameras.md#flir-one-3-generation).
 
 Quellen: ExifTool-Forum, Thema 16514 (Gen-3-Werte), Thermimage (`raw2temp`),
 EEVblog-Forum „Question about FLIR One for Android“ (Planck-Form, Faktor 4),
@@ -862,6 +868,21 @@ USB-Sticks mit FAT32 (höchstens 4 GB je Datei). Es entstehen `….tar.001`,
 sagt die App welcher. Von Hand zusammensetzen: `cat ….tar.* > messung.tar`. Eine
 Obergrenze für die Größe einer Messung gibt es nicht.
 
+**Nur einen Teil:** Im Rohdaten-Dialog **Ausschnitt** wählen (oder in der
+Auswertung neben „Ganze Messung“ auf **⤓ Ausschnitt**). Dann gilt der
+Zeitraum der Auswertung („Anfang/Ende = aktuelles Bild“), wahlweise nur jedes
+n-te Bild und ohne Kamerabilder, Ton, Sensordaten oder FLIR-Rohwerte, auf
+Wunsch zusätzlich als NumPy-Datei (`frames.npy` in °C und `markers.csv`, wie
+`isotherm export --celsius`). Der Ausschnitt ist eine eigene Messung
+(`<id>_teil_<von>-<bis>s`, in `session.json` steht unter `excerpt`, woraus er
+stammt) und lässt sich wie jede andere importieren. Er wird auf dem Gerät nur
+vorübergehend angelegt (`data/.exports`, nach einem Tag gelöscht).
+
+**Fortschritt:** Im eigenen Fenster der Desktop-App speichert Isotherm selbst
+nach `~/Downloads/Isotherm` (bzw. `%USERPROFILE%\Downloads\Isotherm`) und
+zeigt, wie weit es ist; in der Android-App ebenso (Downloads/Isotherm). Im
+Browser zeigt dessen Download-Liste den Fortschritt.
+
 **Ordner importieren …** nimmt den Ordner einer Messung direkt, z. B. aus der
 Nextcloud heruntergeladen. Bequemer geht es mit dem
 [Abgleich über die Nextcloud](#nextcloud-messungen-auf-allen-geräten).
@@ -918,6 +939,9 @@ for _, m in marks.iterrows():
 | GET/PUT | `/api/sessions/{id}/analysis` | gespeicherte Auswertung |
 | GET | `/api/sessions/{id}/archive?size=…` | Größe des `.tar`, Anzahl der Teile bei `size` Bytes je Teil und ein `tag` für genau diesen Stand |
 | GET | `/api/sessions/{id}/download[?size=…&part=1…&tag=…]` | alle Dateien als `.tar`, oder ein Teil davon (409, wenn sich seit `tag` etwas geändert hat) |
+| POST | `/api/sessions/{id}/excerpt` | `{from_ms?, to_ms?, every, pictures, sound, sensors, counts, numpy}` → `{key, session}`: Ausschnitt als eigene Messung |
+| GET | `/api/excerpts/{key}/archive`, `/api/excerpts/{key}/download` | wie oben, für den Ausschnitt |
+| GET/POST/DELETE | `/api/save` | nur im eigenen Fenster der Desktop-App: Fortschritt / `{session` oder `excerpt, size?, parts?, tag?}` in den Download-Ordner speichern / abbrechen |
 | GET | `/api/nextcloud` | Abgleich: Konten, Speicherorte, Projekte, Fortschritt, Fehler, Messungen nur in der Cloud (nicht über die Fernsteuerung) |
 | POST | `/api/nextcloud/…` | `login {server}`, `link {code}`, `cancel`, `settings {auto, wifi_only, download}`, `folders {host, path}`, `hosts/remove {id}`, `endpoints {id?, name, host, folder}`, `endpoints/remove {id}`, `endpoints/default {id}`, `projects {id?, name, endpoint}`, `projects/remove {id}`, `sync {full}`, `fetch {id}`, `evict {id}` (vom Gerät löschen) |
 | GET/POST | `/api/device` | Dieses Gerät: Name, wer misst, Projekte für neue Messungen `{name, operator, projects}` |

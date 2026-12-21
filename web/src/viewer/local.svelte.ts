@@ -128,12 +128,16 @@ export const localStore: Store = {
   },
   async download(id, size, parts) {
     const tar = await archive(id)
-    if (!size) return saveBlob(partName(id, null), tar)
+    if (!size) {
+      await saveBlob(partName(id, null), tar)
+      return 'browser'
+    }
     for (const n of parts) {
       await saveBlob(partName(id, n), tar.slice((n - 1) * size, n * size))
       // One after another, or the browser drops some.
       if (parts.length > 1) await new Promise((r) => setTimeout(r, 800))
     }
+    return 'browser'
   },
   importSession: (file, onProgress) => ask<string>({ op: 'import', file }, onProgress),
   async mediaText(id, name) {

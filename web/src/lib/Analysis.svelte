@@ -19,7 +19,7 @@
   import type { Renderer } from './renderer'
   import { palettes } from './palettes'
   import { parseFrame, stats as frameStats, toC, fromC, type Frame, type Stats } from './protocol'
-  import { api, importSession, store, offline, type ProjectRef, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
+  import { api, importSession, moduleText, store, offline, type ProjectRef, type SessionMeta, type Marker, type Timeline, type TrackResult } from './api'
   import { server, poll } from './status.svelte'
   import { newRegion, measure, seriesCsv, describe, type Region } from './regions'
   import { snapshotPng } from './snapshot'
@@ -60,6 +60,13 @@
   let cloudOpen = $state(false)
   let exportDialog = $state<HTMLDialogElement>()
   let exportOpen = $state(false)
+  /** Open the export with "Ausschnitt" chosen. */
+  let exportPart = $state(false)
+  function openExport(part: boolean) {
+    exportPart = part
+    exportOpen = true
+    exportDialog?.showModal()
+  }
   const synced = $derived(new Set(cloudReady() ? cloud.state!.synced : []))
   /** Measurements came or went through the Nextcloud: look again. */
   const syncedKey = $derived([...synced].join())
@@ -920,7 +927,7 @@
 <dialog bind:this={exportDialog} class="sheet" onclose={() => (exportOpen = false)} onclick={(e) => e.target === exportDialog && exportDialog?.close()}>
   <div>
     <header class="plain"><b>Rohdaten laden</b><button onclick={() => exportDialog?.close()} aria-label="Schließen">✕</button></header>
-    {#if exportOpen && meta}<Export id={meta.id} />{/if}
+    {#if exportOpen && meta}<Export {meta} range={timeline && (from > 0 || to != null) ? { from_ms: timeOf(from), to_ms: timeOf(toIdx) } : null} part={exportPart} />{/if}
   </div>
 </dialog>
 
@@ -1000,7 +1007,7 @@
         <button class="ghost back" onclick={() => onselect(null)}>← Messungen</button>
         <input class="title" bind:value={nameDraft} onblur={saveMeta} onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} />
         <div class="actions">
-          <button onclick={() => ((exportOpen = true), exportDialog?.showModal())} title="Alle Rohdaten als .tar, auf Wunsch in mehreren Teilen">⤓ Rohdaten</button>
+          <button onclick={() => openExport(false)} title="Alle Rohdaten als .tar, auf Wunsch in mehreren Teilen, oder nur einen Ausschnitt">⤓ Rohdaten</button>
           {#if !isClient()}<button class="danger" onclick={remove} disabled={isRecording} title={isRecording ? 'Läuft noch' : 'Messung löschen'}>{synced.has(meta.id) ? 'Vom Gerät löschen' : 'Löschen'}</button>{/if}
         </div>
       </div>
@@ -1013,6 +1020,21 @@
         {#if meta.device}
           <span title={`Aufgenommen mit ${meta.device.name}${meta.device.model ? ` (${meta.device.model})` : ''}, ${meta.device.os}, Isotherm ${meta.device.app}\nGeräte-ID ${meta.device.id}`}
             >📱 {meta.device.name}{meta.device.operator ? ` · ${meta.device.operator}` : ''}</span
+          >
+        {/if}
+        {#if meta.camera?.model}
+          {@const m = meta.camera.model}
+          {@const u = meta.camera.usb}
+          <span
+            title={`${m.name}\nErkannt an: ${m.identified_by}${u ? `\nUSB ${u.vendor_id}:${u.product_id}${u.release ? ` Rev. ${u.release}` : ''}${u.manufacturer ? `, ${u.manufacturer}` : ''}${u.product ? `, ${u.product}` : ''}${u.serial ? `, Seriennr. ${u.serial}` : ''}` : ''}\nGenauigkeit laut Hersteller: ${m.datasheet.accuracy ?? '–'}\nTemperaturen: ${m.temperature_method}${meta.camera.module ? `\n${moduleText(meta.camera.module)}` : ''}`}
+            >📷 {m.name}{u?.serial ? ` · ${u.serial}` : ''}</span
+          >
+        {:else if meta.camera?.card}
+          <span title={meta.camera.radiometry ?? ''}>📷 {meta.camera.card}</span>
+        {/if}
+        {#if meta.excerpt}
+          <span title={`Ausschnitt aus ${meta.excerpt.of}${meta.excerpt.every > 1 ? `, jedes ${meta.excerpt.every}. Bild` : ''}${meta.excerpt.pictures ? '' : ', ohne Kamerabilder'}${meta.excerpt.sound ? '' : ', ohne Ton'}${meta.excerpt.sensors ? '' : ', ohne Sensordaten'}`}
+            >✂ Ausschnitt aus {meta.excerpt.of}</span
           >
         {/if}
         {#if isRecording}<span class="warn">wird noch aufgenommen</span>{/if}
@@ -1192,6 +1214,7 @@
             <button onclick={() => { from = cur; if (to != null && to < cur) to = null }}>Anfang = aktuelles Bild</button>
             <button onclick={() => (to = cur > from ? cur : null)}>Ende = aktuelles Bild</button>
             <button class="ghost" onclick={() => { from = 0; to = null }}>Ganze Messung</button>
+            {#if store.excerpt}<button class="ghost" onclick={() => openExport(true)} title="Nur diesen Zeitraum als eigene Messung laden: wahlweise jedes n-te Bild, ohne Kamerabilder, Ton oder Sensoren, mit NumPy-Datei">⤓ Ausschnitt</button>{/if}
             <label class="check" title="Die mit der Messung aufgezeichnete Halo-Korrektur anwenden"><input type="checkbox" bind:checked={corrected} /> Halo-Korrektur</label>
           </div>
           {#if !regions.length}

@@ -61,6 +61,12 @@ fn csv_field(s: &str) -> String {
 }
 
 pub fn run(args: ExportArgs) -> Result<()> {
+    println!("{}", export(&args)?);
+    Ok(())
+}
+
+/// Writes the files; returns what was done, in one or two lines.
+pub fn export(args: &ExportArgs) -> Result<String> {
     let dir = if args.session.join("session.json").is_file() {
         args.session.clone()
     } else {
@@ -167,7 +173,7 @@ pub fn run(args: ExportArgs) -> Result<()> {
     }
     mcsv.flush()?;
 
-    println!(
+    let mut msg = format!(
         "exported {n} frames ({}x{}, {}) and {} markers to {}",
         w,
         h,
@@ -180,12 +186,9 @@ pub fn run(args: ExportArgs) -> Result<()> {
         out.display()
     );
     if !flatfields.is_empty() {
-        println!(
-            "flat-field correction applied ({} calibration(s))",
-            flatfields.len()
-        );
+        msg += &format!("\nflat-field correction applied ({} calibration(s))", flatfields.len());
     }
-    Ok(())
+    Ok(msg)
 }
 
 #[cfg(test)]

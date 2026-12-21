@@ -112,6 +112,7 @@ pub extern "system" fn Java_io_github_tna76874_isotherm_Native_start(
                 ui: Ui::App,
                 data: PathBuf::from(data),
                 private,
+                save_dir: None,
             };
             if let Err(e) = rt.block_on(serve(opts, listener, async {
                 let _ = rx.await;

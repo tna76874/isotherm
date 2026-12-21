@@ -71,6 +71,10 @@ pub fn routes() -> Router<Shared> {
         )
         .route("/api/sessions/{id}/archive", get(archive_info))
         .route("/api/sessions/{id}/download", get(download_session))
+        .route("/api/sessions/{id}/excerpt", post(make_excerpt))
+        .route("/api/excerpts/{key}/archive", get(excerpt_info))
+        .route("/api/excerpts/{key}/download", get(download_excerpt))
+        .route("/api/save", get(save_state).post(save_start).delete(save_cancel))
 }
 
 pub(crate) fn recording_id(s: &Shared) -> Option<String> {
@@ -892,13 +896,35 @@ struct ArchiveQuery {
     tag: Option<String>,
 }
 
-/// Plans the archive of a session, or says why it cannot be had.
-async fn plan(s: &Shared, id: &str, size: Option<u64>) -> Result<Archive, Response> {
-    let Some(dir) = session::session_dir(&s.data_dir, id) else {
-        return Err(err(StatusCode::NOT_FOUND, "no such session"));
-    };
-    if size.is_some() && recording_id(s).as_deref() == Some(id) {
-        return Err(err(StatusCode::CONFLICT, "Die Messung läuft noch. In Teilen geht es erst, wenn sie beendet ist."));
+/// What is handed out: a stored measurement, or an excerpt made of one.
+enum Src {
+    Session(String),
+    Excerpt(String),
+}
+
+impl Src {
+    /// Its folder and the id it goes by (the folder's name).
+    fn dir(&self, s: &Shared) -> Result<(std::path::PathBuf, String), Response> {
+        let dir = match self {
+            Src::Session(id) => session::session_dir(&s.data_dir, id),
+            Src::Excerpt(key) => crate::excerpt::dir(&s.data_dir, key),
+        };
+        let dir = dir.ok_or_else(|| match self {
+            Src::Session(_) => err(StatusCode::NOT_FOUND, "no such session"),
+            Src::Excerpt(_) => err(StatusCode::NOT_FOUND, "Der Ausschnitt ist nicht mehr da (er wird nach einem Tag gelöscht). Bitte neu erstellen."),
+        })?;
+        let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("session").to_string();
+        Ok((dir, id))
+    }
+}
+
+/// Plans the archive, or says why it cannot be had; with the id it goes by.
+async fn plan(s: &Shared, src: &Src, size: Option<u64>) -> Result<(Archive, String), Response> {
+    let (dir, id) = src.dir(s)?;
+    if let Src::Session(sid) = src {
+        if size.is_some() && recording_id(s).as_deref() == Some(sid.as_str()) {
+            return Err(err(StatusCode::CONFLICT, "Die Messung läuft noch. In Teilen geht es erst, wenn sie beendet ist."));
+        }
     }
     let a = match tokio::task::spawn_blocking(move || Archive::plan(&dir)).await {
         Ok(Ok(a)) => a,
@@ -910,35 +936,78 @@ async fn plan(s: &Shared, id: &str, size: Option<u64>) -> Result<Archive, Respon
             return Err(err(StatusCode::BAD_REQUEST, "Die Teile sind zu klein gewählt (es wären mehr als 999)"));
         }
     }
-    Ok(a)
+    Ok((a, id))
 }
 
 /// Size, number of parts and tag of the archive.
 async fn archive_info(State(s): State<Shared>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<ArchiveQuery>) -> Response {
-    match plan(&s, &id, q.size).await {
-        Ok(a) => Json(json!({ "bytes": a.len, "parts": q.size.map_or(1, |n| a.parts(n)), "tag": a.tag })).into_response(),
+    info(&s, Src::Session(id), q).await
+}
+
+async fn excerpt_info(State(s): State<Shared>, Path(key): Path<String>, axum::extract::Query(q): axum::extract::Query<ArchiveQuery>) -> Response {
+    info(&s, Src::Excerpt(key), q).await
+}
+
+async fn info(s: &Shared, src: Src, q: ArchiveQuery) -> Response {
+    match plan(s, &src, q.size).await {
+        Ok((a, id)) => Json(json!({ "bytes": a.len, "parts": q.size.map_or(1, |n| a.parts(n)), "tag": a.tag, "id": id })).into_response(),
         Err(r) => r,
     }
 }
 
 /// Streams the session as a tar archive, or one part of it.
 async fn download_session(State(s): State<Shared>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<ArchiveQuery>) -> Response {
-    let a = match plan(&s, &id, q.size).await {
+    download(&s, Src::Session(id), q).await
+}
+
+async fn download_excerpt(State(s): State<Shared>, Path(key): Path<String>, axum::extract::Query(q): axum::extract::Query<ArchiveQuery>) -> Response {
+    download(&s, Src::Excerpt(key), q).await
+}
+
+/// Makes an excerpt of a stored measurement (excerpt.rs); it is then had
+/// like a measurement under /api/excerpts/{key}/….
+async fn make_excerpt(State(s): State<Shared>, Path(id): Path<String>, Json(o): Json<crate::excerpt::Options>) -> Response {
+    let Some(dir) = session::session_dir(&s.data_dir, &id) else {
+        return err(StatusCode::NOT_FOUND, "no such session");
+    };
+    let data = s.data_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        let (key, out) = crate::excerpt::create(&data, &dir, &o)?;
+        Ok::<_, std::io::Error>((key, session::read_meta(&out)?))
+    })
+    .await
+    {
+        Ok(Ok((key, m))) => Json(json!({ "key": key, "session": m })).into_response(),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput => err(StatusCode::BAD_REQUEST, e),
+        Ok(Err(e)) => io_err(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Part `part` (from 1) of `size` bytes, or all: byte range and file name.
+fn piece(a: &Archive, id: &str, size: Option<u64>, part: Option<u64>) -> Option<(u64, u64, String)> {
+    match size {
+        None => Some((0, a.len, format!("isotherm-{id}.tar"))),
+        Some(size) => {
+            let part = part.unwrap_or(1);
+            if part < 1 || part > a.parts(size) {
+                return None;
+            }
+            Some(((part - 1) * size, (part * size).min(a.len), format!("isotherm-{id}.tar.{part:03}")))
+        }
+    }
+}
+
+async fn download(s: &Shared, src: Src, q: ArchiveQuery) -> Response {
+    let (a, id) = match plan(s, &src, q.size).await {
         Ok(a) => a,
         Err(r) => return r,
     };
     if q.tag.is_some_and(|t| t != a.tag) {
         return err(StatusCode::CONFLICT, "Die Messung wurde inzwischen geändert. Bitte alle Teile noch einmal laden.");
     }
-    let (from, to, name) = match q.size {
-        None => (0, a.len, format!("isotherm-{id}.tar")),
-        Some(size) => {
-            let part = q.part.unwrap_or(1);
-            if part < 1 || part > a.parts(size) {
-                return err(StatusCode::NOT_FOUND, "no such part");
-            }
-            ((part - 1) * size, (part * size).min(a.len), format!("isotherm-{id}.tar.{part:03}"))
-        }
+    let Some((from, to, name)) = piece(&a, &id, q.size, q.part) else {
+        return err(StatusCode::NOT_FOUND, "no such part");
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
 
@@ -975,4 +1044,247 @@ async fn download_session(State(s): State<Shared>, Path(id): Path<String>, axum:
         axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)),
     )
         .into_response()
+}
+
+// --- Saving on this computer (desktop window) ---------------------------------
+//
+// The app's own window has no download bar: a large download there gave no
+// sign of life. So the server writes the archive into the downloads folder
+// itself (where the window would have put it) and reports how far it is.
+
+/// How far saving is; one job at a time.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct SaveState {
+    pub active: bool,
+    /// Bytes written and to write, over all files of the job.
+    pub done: u64,
+    pub total: u64,
+    /// File being written.
+    pub current: String,
+    /// Files finished.
+    pub files: Vec<String>,
+    pub error: Option<String>,
+    pub dir: String,
+    #[serde(skip)]
+    cancel: bool,
+}
+
+#[derive(Deserialize)]
+struct SaveReq {
+    /// A stored measurement, or an excerpt (key from /excerpt).
+    session: Option<String>,
+    excerpt: Option<String>,
+    size: Option<u64>,
+    /// Parts to save (from 1); default all.
+    parts: Option<Vec<u64>>,
+    tag: Option<String>,
+}
+
+/// Only for the window on this computer, not for other devices.
+fn local_save(s: &Shared, cut: &Option<axum::extract::Extension<crate::remote::Cut>>) -> Option<std::path::PathBuf> {
+    if cut.is_some() {
+        return None;
+    }
+    s.save_dir.clone()
+}
+
+async fn save_state(State(s): State<Shared>, cut: Option<axum::extract::Extension<crate::remote::Cut>>) -> Json<Value> {
+    let Some(dir) = local_save(&s, &cut) else {
+        return Json(json!({ "available": false }));
+    };
+    let st = s.saving.lock().unwrap().clone();
+    let mut v = serde_json::to_value(st).unwrap_or_default();
+    v["available"] = true.into();
+    v["dir"] = dir.display().to_string().into();
+    Json(v)
+}
+
+async fn save_cancel(State(s): State<Shared>, cut: Option<axum::extract::Extension<crate::remote::Cut>>) -> Response {
+    if local_save(&s, &cut).is_none() {
+        return err(StatusCode::FORBIDDEN, "not here");
+    }
+    s.saving.lock().unwrap().cancel = true;
+    Json(json!({})).into_response()
+}
+
+/// A stem `isotherm-<id>`, or with " (2)" etc. when one of the files is there.
+fn free_stem(dir: &std::path::Path, id: &str, names: &[String]) -> String {
+    let base = format!("isotherm-{id}");
+    (1..1000)
+        .map(|i| if i == 1 { base.clone() } else { format!("{base} ({i})") })
+        .find(|stem| names.iter().all(|n| !dir.join(n.replacen(&base, stem, 1)).exists()))
+        .unwrap_or(base)
+}
+
+async fn save_start(State(s): State<Shared>, cut: Option<axum::extract::Extension<crate::remote::Cut>>, Json(req): Json<SaveReq>) -> Response {
+    let Some(dir) = local_save(&s, &cut) else {
+        return err(StatusCode::FORBIDDEN, "Speichern auf dem Rechner geht nur im Fenster der App.");
+    };
+    let src = match (req.session, req.excerpt) {
+        (_, Some(key)) => Src::Excerpt(key),
+        (Some(id), None) => Src::Session(id),
+        (None, None) => return err(StatusCode::BAD_REQUEST, "session or excerpt"),
+    };
+    let (a, id) = match plan(&s, &src, req.size).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if req.tag.is_some_and(|t| t != a.tag) {
+        return err(StatusCode::CONFLICT, "Die Messung wurde inzwischen geändert. Bitte alle Teile noch einmal laden.");
+    }
+    let parts: Vec<Option<u64>> = match (req.size, req.parts) {
+        (None, _) => vec![None],
+        (Some(size), None) => (1..=a.parts(size)).map(Some).collect(),
+        (Some(_), Some(p)) => p.into_iter().map(Some).collect(),
+    };
+    let mut pieces = Vec::new();
+    for p in parts {
+        match piece(&a, &id, req.size, p) {
+            Some(x) => pieces.push(x),
+            None => return err(StatusCode::NOT_FOUND, "no such part"),
+        }
+    }
+    {
+        let mut st = s.saving.lock().unwrap();
+        if st.active {
+            return err(StatusCode::CONFLICT, "Es wird gerade schon gespeichert.");
+        }
+        *st = SaveState { active: true, total: pieces.iter().map(|p| p.1 - p.0).sum(), dir: dir.display().to_string(), ..Default::default() };
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        let mut st = s.saving.lock().unwrap();
+        st.active = false;
+        st.error = Some(format!("{}: {e}", dir.display()));
+        return err(StatusCode::INTERNAL_SERVER_ERROR, st.error.clone().unwrap());
+    }
+    let names: Vec<String> = pieces.iter().map(|p| p.2.clone()).collect();
+    let stem = free_stem(&dir, &id, &names);
+    let state = s.saving.clone();
+    let base = format!("isotherm-{id}");
+    let shown = dir.display().to_string();
+    std::thread::spawn(move || {
+        /// Counts what is written into the state; stops when cancelled.
+        struct Counting<'a> {
+            file: std::fs::File,
+            state: &'a std::sync::Mutex<SaveState>,
+        }
+        impl std::io::Write for Counting<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let n = self.file.write(buf)?;
+                let mut st = self.state.lock().unwrap();
+                if st.cancel {
+                    return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "abgebrochen"));
+                }
+                st.done += n as u64;
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.file.flush()
+            }
+        }
+        for (from, to, name) in pieces {
+            let name = name.replacen(&base, &stem, 1);
+            let path = dir.join(&name);
+            let tmp = dir.join(format!("{name}.part"));
+            state.lock().unwrap().current = name.clone();
+            let res = std::fs::File::create(&tmp).and_then(|file| {
+                let mut w = std::io::BufWriter::with_capacity(1 << 20, Counting { file, state: &state });
+                a.write(from, to, &mut w)?;
+                let c = w.into_inner().map_err(|e| e.into_error())?;
+                c.file.sync_all()?;
+                drop(c);
+                std::fs::rename(&tmp, &path)
+            });
+            let mut st = state.lock().unwrap();
+            match res {
+                Ok(()) => st.files.push(name),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    tracing::warn!("save {}: {e}", path.display());
+                    st.error = Some(format!("{name}: {e}"));
+                    break;
+                }
+            }
+        }
+        let mut st = state.lock().unwrap();
+        st.active = false;
+        st.cancel = false;
+        st.current.clear();
+        tracing::info!("saved {} file(s) to {}", st.files.len(), st.dir);
+    });
+    Json(json!({ "started": true, "dir": shown })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(body.map_or(Body::empty(), |b| Body::from(b.to_string())))
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        let code = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        (code, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn saves_into_the_download_folder_with_progress() {
+        let tmp = std::env::temp_dir().join(format!("isotherm-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("sessions/m1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = json!({
+            "format": "isotherm-session/1", "id": "m1", "name": "Messung", "started": "", "started_ms": 1u64,
+            "ended": null, "ended_ms": null, "camera": {}, "width": 4, "height": 2, "raw_to_celsius": "",
+            "record_every": 1, "frames": 0, "bytes": 0, "dropped": 0, "markers": 0, "flatfields": [],
+        });
+        std::fs::write(dir.join("session.json"), meta.to_string()).unwrap();
+        std::fs::write(dir.join("frames.isr"), vec![7u8; 300_000]).unwrap();
+
+        let mut s = Shared::new(tmp.clone());
+        s.save_dir = Some(tmp.join("Downloads"));
+        let app = routes().with_state(s);
+        let wait = || async {
+            for _ in 0..200 {
+                let (_, st) = call(&app, "GET", "/api/save", None).await;
+                if st["active"] == false {
+                    return st;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("still saving");
+        };
+
+        let (code, _) = call(&app, "POST", "/api/save", Some(json!({ "session": "m1" }))).await;
+        assert_eq!(code, StatusCode::OK);
+        let st = wait().await;
+        assert_eq!(st["error"], Value::Null);
+        assert_eq!(st["done"], st["total"]);
+        let tar = std::fs::read(tmp.join("Downloads/isotherm-m1.tar")).unwrap();
+        let a = Archive::plan(&dir).unwrap();
+        assert_eq!(tar.len() as u64, a.len);
+
+        // In parts, twice: the second time the names are taken, so " (2)".
+        for stem in ["isotherm-m1", "isotherm-m1 (2)"] {
+            let (code, _) = call(&app, "POST", "/api/save", Some(json!({ "session": "m1", "size": 100_000 }))).await;
+            assert_eq!(code, StatusCode::OK);
+            let st = wait().await;
+            assert_eq!(st["files"].as_array().unwrap().len() as u64, a.parts(100_000));
+            let mut joined = Vec::new();
+            for n in 1..=a.parts(100_000) {
+                joined.extend(std::fs::read(tmp.join(format!("Downloads/{stem}.tar.{n:03}"))).unwrap());
+            }
+            assert_eq!(joined, tar);
+        }
+        assert!(!std::fs::read_dir(tmp.join("Downloads")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

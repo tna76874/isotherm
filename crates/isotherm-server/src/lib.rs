@@ -4,11 +4,15 @@
 pub mod analysis;
 pub mod api;
 pub mod archive;
+pub mod cameras;
 pub mod capture;
 pub mod cli;
 pub mod derive;
+pub mod excerpt;
 pub mod device;
 pub mod export;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod infiray;
 pub mod launch;
 pub mod logbuf;
 pub mod nextcloud;
@@ -52,6 +56,9 @@ pub struct Options {
     /// Where the Nextcloud login is kept; `None`: in `data`. On Android a place
     /// no other app can read.
     pub private: Option<PathBuf>,
+    /// Desktop window: the server itself saves downloads here (see
+    /// api::save), with progress; `None`: the browser or the app does it.
+    pub save_dir: Option<PathBuf>,
 }
 
 /// Binds the listening socket (port 0 picks a free one).
@@ -78,6 +85,8 @@ pub async fn serve(
     std::fs::create_dir_all(session::sessions_dir(&opts.data))?;
     let private = opts.private.clone().unwrap_or(opts.data.clone());
     let mut shared = Shared::new(opts.data.clone());
+    shared.save_dir = opts.save_dir.clone();
+    excerpt::cleanup(&opts.data, 0);
     shared.device = std::sync::Arc::new(device::Store::load(&private));
     capture::spawn(opts.source, shared.clone());
 

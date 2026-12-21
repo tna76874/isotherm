@@ -409,20 +409,27 @@ class MainActivity : Activity() {
 
         /**
          * Downloads files of the built-in server one after another: [list] is a
-         * JSON array of {url, name}. Stops at the first that fails.
+         * JSON array of {url, name, bytes?}. Stops at the first that fails.
+         * Returns "" or why it did not start; how far it is: [downloadState].
          */
         @JavascriptInterface
-        fun download(list: String) {
+        fun download(list: String): String {
             val files = org.json.JSONArray(list).let { a -> List(a.length()) { a.getJSONObject(it) } }
-                .map { it.getString("url") to it.getString("name") }
-            if (files.isEmpty() || files.any { !it.first.startsWith("http://127.0.0.1:") }) return
+                .map { Triple(it.getString("url"), it.getString("name"), it.optLong("bytes", -1)) }
+            if (files.isEmpty() || files.any { !it.first.startsWith("http://127.0.0.1:") }) return "Ungültige Adresse"
+            synchronized(saving) {
+                if (saving.active) return "Es wird gerade schon gespeichert."
+                saving.reset(files.sumOf { maxOf(it.third, 0L) })
+            }
             toast(if (files.size == 1) "Lade ${files[0].second} …" else "Lade ${files.size} Teile …")
             thread {
-                var current = ""
                 val result = runCatching {
-                    for ((url, name) in files) {
-                        current = name
+                    for ((url, name, _) in files) {
+                        synchronized(saving) { saving.current = name }
                         val conn = URL(url).openConnection() as HttpURLConnection
+                        // A stalled server is noticed instead of waiting forever.
+                        conn.connectTimeout = 15_000
+                        conn.readTimeout = 60_000
                         if (conn.responseCode != 200) {
                             val text = conn.errorStream?.use { it.readBytes().decodeToString() } ?: ""
                             error(runCatching { org.json.JSONObject(text).getString("error") }.getOrDefault("HTTP ${conn.responseCode}"))
@@ -430,15 +437,50 @@ class MainActivity : Activity() {
                         val size = conn.contentLengthLong
                         conn.inputStream.use { input: InputStream ->
                             store(name, conn.contentType ?: "application/octet-stream") { out ->
-                                val n = input.copyTo(out, 1 shl 16)
+                                val buf = ByteArray(1 shl 16)
+                                var n = 0L
+                                while (true) {
+                                    if (saving.cancel) error("abgebrochen")
+                                    val r = input.read(buf)
+                                    if (r < 0) break
+                                    out.write(buf, 0, r)
+                                    n += r
+                                    synchronized(saving) { saving.done += r }
+                                }
                                 if (size >= 0 && n != size) error("abgebrochen")
                             }
                         }
+                        synchronized(saving) { saving.files.add(name) }
                     }
                 }
+                synchronized(saving) {
+                    saving.active = false
+                    saving.error = result.exceptionOrNull()?.let { "${saving.current}: ${it.message}" }
+                    saving.current = ""
+                }
                 val what = if (files.size == 1) files[0].second else "${files.size} Teile"
-                toast(result.fold({ "Gespeichert in Downloads/Isotherm: $what" }, { "Download fehlgeschlagen ($current): ${it.message}" }))
+                toast(result.fold({ "Gespeichert in Downloads/Isotherm: $what" }, { "Download fehlgeschlagen: ${it.message}" }))
             }
+            return ""
+        }
+
+        /** How far [download] is, as JSON (see save.ts, SaveProgress). */
+        @JavascriptInterface
+        fun downloadState(): String = synchronized(saving) {
+            org.json.JSONObject()
+                .put("active", saving.active)
+                .put("done", saving.done)
+                .put("total", saving.total)
+                .put("current", saving.current)
+                .put("files", org.json.JSONArray(saving.files))
+                .put("error", saving.error ?: org.json.JSONObject.NULL)
+                .put("dir", "Downloads/Isotherm")
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun downloadCancel() {
+            saving.cancel = true
         }
 
         /** Opens a web page in the browser (logging in to the Nextcloud). */
@@ -451,6 +493,29 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /** State of the download of the web UI; one at a time. */
+    private class Saving {
+        @Volatile var active = false
+        @Volatile var cancel = false
+        var done = 0L
+        var total = 0L
+        var current = ""
+        val files = mutableListOf<String>()
+        var error: String? = null
+
+        fun reset(total: Long) {
+            active = true
+            cancel = false
+            done = 0
+            this.total = total
+            current = ""
+            files.clear()
+            error = null
+        }
+    }
+
+    private val saving = Saving()
 
     private fun store(name: String, mime: String, write: (java.io.OutputStream) -> Unit) {
         if (Build.VERSION.SDK_INT >= 29) {

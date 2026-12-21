@@ -410,7 +410,7 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
     let files: &[(&str, &str)] = &[
         ("summary.md", "**The short version** (German): what was said, read and marked, in order of time, with temperatures."),
         ("frames.csv", "**Start here.** One row per thermal frame with everything known about that moment (columns below). Join with other files by `seq` or `time_ms`."),
-        ("session.json", "Metadata: name, notes, start/end, recording `device` (id, name, person, system, app version), `projects`, `record_every`, halo corrections (`flatfields`), `orientation` (how the image was shown, from frame `from_seq` on)."),
+        ("session.json", "Metadata: name, notes, start/end, recording `device` (id, name, person, system, app version), `projects`, `record_every`, halo corrections (`flatfields`), `orientation` (how the image was shown, from frame `from_seq` on), `camera` (`usb`: the camera's USB identity as it reports itself, serial number included; `model`: data sheet values, how temperatures come about, sources; `module`: firmware and measuring settings read from the camera itself, TC001 on Linux/Android), `excerpt` (if this is part of another measurement)."),
         ("frames.isr", "The thermal frames: raw 16-bit values, °C = raw / 64 − 273.15. Read with `isotherm export` (NumPy/CSV) or the Isotherm viewer."),
         ("markers.jsonl", "Markers set while measuring: places (`kind` \"location\"), marks, photos, sound tracks (`kind` \"voice\" with `audio`, `duration_ms`). `seq` = last frame before it."),
         ("motion.csv", "Every sensor reading: `time_ms,sensor,v0..v4,accuracy`. Sensors, units and value meaning: `sensors.json`."),
@@ -422,6 +422,8 @@ fn readme(meta: &SessionMeta, dir: &Path, sum: &Summary) -> String {
         ("phone.mjpg", "With a FLIR ONE: pictures of the phone camera in full resolution, for a closer look."),
         ("flirone.isr", "With a FLIR ONE: its 80×60 values as delivered (14-bit radiometric counts, same file format as frames.isr). Temperatures in frames.isr were computed from them, see `camera.radiometry` in session.json."),
         ("flirone.jsonl", "With a FLIR ONE, one line per frame: `offset` of the Planck curve used, the Lepton's own spot meter (`spot_c`) and the conversion there (`spot_conv_c`), sensor (`fpa_c`), housing and shutter temperatures, `ffc_state`."),
+        ("frames.npy", "All frames of frames.isr in °C (NumPy float32, (N, height, width), halo correction applied), same order as frames.csv."),
+        ("markers.csv", "Markers with `frame_index` into frames.npy."),
         ("analysis.json", "Spots and areas placed in the analysis."),
         ("transcript.json", "What was said, transcribed automatically (Whisper): `tracks[].segments[]` with `start_ms`, `end_ms` (absolute) and `text`. May contain mishearings."),
         ("ocr.json", "Text read automatically in the camera pictures (OCR): `lines[]` per picture (`seq`, `text`, `conf` %, `box` 0..1 of the picture; `source: \"phone\"` when read in phone.mjpg) and `texts[]` (each text once, with all frames it was seen on). May contain misreadings."),

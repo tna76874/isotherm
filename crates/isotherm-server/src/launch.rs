@@ -2,7 +2,7 @@
 //! measuring app, kiosk full screen for the game) and reports when the user
 //! closed it, so the server can stop with it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use crate::ui::Ui;
@@ -135,3 +135,14 @@ pub fn open_external(url: &str) {
         tracing::warn!("cannot open {url}: {e}");
     }
 }
+
+/// Where downloads (CSV, photos, raw data) go: ~/Downloads/Isotherm.
+pub fn download_dir() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let downloads = std::env::var_os("XDG_DOWNLOAD_DIR")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    downloads.join("Isotherm")
+}
+

@@ -49,6 +49,19 @@ pub struct Camera {
     /// give temperatures itself (FLIR ONE).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radiometry: Option<String>,
+    /// USB identity as the camera reports it (vendor/product id, release,
+    /// manufacturer, product, serial number), for proof of what was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb: Option<crate::cameras::UsbInfo>,
+    /// The model as far as known, with data sheet values, how temperatures
+    /// come about and the sources (see cameras.rs, docs/kameras.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<serde_json::Value>,
+    /// What the camera module itself reported when it connected: firmware,
+    /// part and serial number, gain and its parameters for emissivity,
+    /// reflected and air temperature, transmission and distance (infiray.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<serde_json::Value>,
 }
 
 /// The two kinds of pictures a measurement can have.
@@ -153,6 +166,9 @@ pub struct SessionMeta {
     /// Recorded with; missing in measurements made before this was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceInfo>,
+    /// Set when this is part of another measurement (see excerpt.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<crate::excerpt::Excerpt>,
 }
 
 /// Upright view of the sensor image: mirrored first, then turned clockwise.
@@ -381,6 +397,7 @@ impl Recorder {
             orientation: Vec::new(),
             projects: Vec::new(),
             device: None,
+            excerpt: None,
         };
 
         let counters = Arc::new(Mutex::new(Counters::default()));

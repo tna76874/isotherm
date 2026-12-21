@@ -1,5 +1,7 @@
 # Beispiele
 
+Wie die Kameras Temperaturen messen (mit Quellen): [kameras.md](kameras.md).
+
 Alle Bilder stammen aus **künstlichen Beispieldaten** (erzeugte Szene,
 synthetische Stimme, nachgestellte Sensorwerte), nicht aus einer echten Messung.
 

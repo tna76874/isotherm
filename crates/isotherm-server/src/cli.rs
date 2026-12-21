@@ -168,6 +168,7 @@ async fn run_server(a: ServeArgs) -> anyhow::Result<()> {
         ui: a.ui,
         data: a.data,
         private: None,
+        save_dir: None,
     };
     serve(opts, listener, async {
         let _ = tokio::signal::ctrl_c().await;
@@ -195,6 +196,8 @@ async fn launch(a: LaunchArgs, ui: Ui) -> anyhow::Result<()> {
         ui,
         data: data.clone(),
         private: None,
+        // Own window: it has no download bar, so the server saves and reports.
+        save_dir: if cfg!(feature = "window") && !a.no_window { Some(crate::launch::download_dir()) } else { None },
     };
 
     // Own window: the server runs in the background and stops when the window
