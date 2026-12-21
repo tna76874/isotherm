@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Isotherm</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1d1f23; }
+  pre { background: #f1f2f4; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: 14px; }
+  a.big { display: inline-block; background: #e8692b; color: #fff; padding: .6rem 1.1rem; border-radius: 8px; text-decoration: none; font-weight: 600; }
+  h2 { margin-top: 2.2rem; }
+</style>
+</head>
+<body>
+<h1>Isotherm</h1>
+
+<h2>Messungen ansehen</h2>
+<p>Messungen aus der Isotherm-App (<b>„⤓ Rohdaten“</b>, eine <code>.tar</code>-Datei) direkt im Browser
+auswerten: durchblättern, abspielen, Punkte und Felder messen, Kamerabild überblenden, Tonspuren anhören.
+Ohne Installation, auch auf Handy und Tablet. Die Messungen bleiben im Speicher dieses Browsers, es wird
+nichts hochgeladen.</p>
+<p><a class="big" href="viewer/">Web-Viewer öffnen</a></p>
+
+<h2>Linux: Flatpak-Repository</h2>
+<p>Von hier holen installierte Isotherm-Flatpaks ihre Updates. Einrichten (einmal, im Terminal):</p>
+<pre>flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak remote-add --user --if-not-exists --no-gpg-verify isotherm https://tna76874.github.io/isotherm/repo
+flatpak install --user -y isotherm io.github.tna76874.isotherm</pre>
+<p>Updates danach über die Software-Verwaltung oder <code>flatpak update</code>.
+Mehr im <a href="https://github.com/tna76874/isotherm#linux-als-flatpak-pc-laptop--mit-automatischen-updates">README</a>.</p>
+</body>
+</html>
